@@ -1,0 +1,2 @@
+ALTER TABLE "系统用户表"
+ADD COLUMN "商品过滤关键词" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];

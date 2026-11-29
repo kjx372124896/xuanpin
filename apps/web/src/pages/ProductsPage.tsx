@@ -8,6 +8,7 @@ import type { BoardType, Paginated, ProductListItem } from "@selection/shared";
 import { api, errorMessage } from "../api";
 import { useAuth } from "../auth/AuthContext";
 import { useNavigate } from "react-router-dom";
+import { ProductFilterKeywordsModal } from "../components/ProductFilterKeywordsModal";
 
 interface Filters {
   keyword?: string;
@@ -179,6 +180,9 @@ export function ProductsPage() {
   const [favoriteLoadingId, setFavoriteLoadingId] = useState<string | null>(null);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
   const [teamFavoritesMode, setTeamFavoritesMode] = useState(false);
+  const [blockedOnly, setBlockedOnly] = useState(false);
+  const [keywordModalOpen, setKeywordModalOpen] = useState(false);
+  const [keywordRevision, setKeywordRevision] = useState(0);
   const [memberKeyword, setMemberKeyword] = useState("");
   const [creatingTask, setCreatingTask] = useState(false);
   const [tableScrollY, setTableScrollY] = useState(400);
@@ -193,20 +197,21 @@ export function ProductsPage() {
     pageSize,
     cursor,
     boardType,
+    blockedOnly,
     ...filters,
     categoryLevel1: filters.categoryLevel1?.join(",") || undefined,
     categoryLevel2: filters.categoryLevel2?.join(",") || undefined,
     categoryLevel3: filters.categoryLevel3?.join(",") || undefined,
     latestWeekStarts: filters.latestWeekStarts?.join(",") || undefined,
-  }), [page, pageSize, cursor, boardType, filters]);
+  }), [page, pageSize, cursor, boardType, blockedOnly, filters]);
   const productsQuery = useQuery({
-    queryKey: ["products", "board-v1", user?.id, boardType, params],
+    queryKey: ["products", "board-v1", user?.id, boardType, params, keywordRevision],
     queryFn: async ({ signal }) => (await api.get<Paginated<ProductListItem>>("/products", { params, signal })).data,
     enabled: !(isAdmin && teamFavoritesMode),
   });
   const teamParams = useMemo(() => ({ ...params, favoritesOnly: undefined, memberKeyword: memberKeyword.trim() || undefined }), [params, memberKeyword]);
   const teamFavoritesQuery = useQuery({
-    queryKey: ["team-favorites", "board-v1", user?.id, boardType, teamParams],
+    queryKey: ["team-favorites", "board-v1", user?.id, boardType, teamParams, keywordRevision],
     queryFn: async ({ signal }) => (await api.get<Paginated<TeamFavoriteProduct>>("/products/team-favorites", { params: teamParams, signal })).data,
     enabled: isAdmin && teamFavoritesMode,
   });
@@ -230,7 +235,7 @@ export function ProductsPage() {
   useEffect(() => {
     const tableBody = tableWrapperRef.current?.querySelector<HTMLElement>(".ant-table-body");
     if (tableBody) tableBody.scrollTop = 0;
-  }, [page, pageSize, teamFavoritesMode, boardType]);
+  }, [page, pageSize, teamFavoritesMode, boardType, blockedOnly, keywordRevision]);
 
   // 根据商品列表卡片主体的可用高度计算表格 body 高度，避免滚动容器塌缩时只显示少量行。
   useEffect(() => {
@@ -357,6 +362,20 @@ export function ProductsPage() {
   }
   function applyFilters() { resetPagination(); setFilters({ ...draft }); }
   function resetFilters() { setDraft({}); setFilters({}); resetPagination(); }
+  async function applyKeywordSettings() {
+    await Promise.all([
+      queryClient.cancelQueries({ queryKey: ["products"] }),
+      queryClient.cancelQueries({ queryKey: ["team-favorites"] }),
+    ]);
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["products"], refetchType: "none" }),
+      queryClient.invalidateQueries({ queryKey: ["team-favorites"], refetchType: "none" }),
+    ]);
+    resetPagination();
+    setSelectedProductIds([]);
+    setSelectedProductId(null);
+    setKeywordRevision((value) => value + 1);
+  }
   async function toggleFavorite(item: ProductListItem) {
     setFavoriteLoadingId(item.productId);
     try {
@@ -498,14 +517,7 @@ export function ProductsPage() {
       <Card className="table-card table-card-products" bordered={false}>
         <div className="table-heading">
           <div className="table-heading-title">
-            <div className="table-heading-copy">
-              <Typography.Title level={4}>{teamFavoritesMode && isAdmin ? "成员收藏" : "商品列表"}</Typography.Title>
-              {teamFavoritesMode && isAdmin && (
-                <Typography.Text type="secondary">汇总所有普通成员收藏的商品，管理员可统一勾选并提交后台数据获取任务。</Typography.Text>
-              )}
-            </div>
             <Segmented
-              size="large"
               value={boardType}
               options={[{ label: "新品流量", value: "NEW_PRODUCT_TRAFFIC" }, { label: "交易增速", value: "TRANSACTION_GROWTH" }]}
               onChange={(value) => {
@@ -517,6 +529,18 @@ export function ProductsPage() {
                 setSelectedProductId(null);
               }}
             />
+            <Segmented
+              aria-label="商品屏蔽状态"
+              value={blockedOnly ? "blocked" : "visible"}
+              options={[{ label: "正常商品", value: "visible" }, { label: "屏蔽品", value: "blocked" }]}
+              onChange={(value) => {
+                setBlockedOnly(value === "blocked");
+                resetPagination();
+                setSelectedProductIds([]);
+                setSelectedProductId(null);
+              }}
+            />
+            <Button icon={<FilterOutlined />} onClick={() => setKeywordModalOpen(true)}>过滤关键词</Button>
           </div>
           {isAdmin && (
             <div className="bulk-ai-actions">
@@ -526,10 +550,9 @@ export function ProductsPage() {
                 onChange={(value) => { setTeamFavoritesMode(value === "team"); setSelectedProductIds([]); resetPagination(); }}
               />
               <Button type="primary" icon={<CloudDownloadOutlined />} disabled={!selectedProductIds.length || creatingTask} loading={creatingTask} onClick={() => void startAiMetrics()}>获取更多数据</Button>
-              <div className="bulk-ai-meta">
-                <Typography.Text strong>已选 {selectedProductIds.length} 件</Typography.Text>
-                <Typography.Text type="secondary">跨页选择；按每批50件执行</Typography.Text>
-              </div>
+              <Tooltip title="支持跨页选择，按每批50件执行数据获取任务">
+                <Typography.Text strong className="product-selection-count">已选 {selectedProductIds.length} 件</Typography.Text>
+              </Tooltip>
               <Button type="link" disabled={!selectedProductIds.length || creatingTask} onClick={() => setSelectedProductIds([])}>清空选择</Button>
             </div>
           )}
@@ -570,11 +593,14 @@ export function ProductsPage() {
             loading={activeQuery.isLoading || activeQuery.isFetching}
             scroll={{ x: tableScrollX, y: tableScrollY }}
             size="middle"
-            locale={{ emptyText: <Empty description="暂无商品数据，请先导入生意参谋 Excel 榜单" /> }}
+            locale={{ emptyText: <Empty description={blockedOnly ? "暂无符合当前条件的屏蔽品" : "暂无符合当前条件的商品，请调整筛选条件或导入榜单"} /> }}
             pagination={false}
           />
         </div>
       </Card>
+      {keywordModalOpen && user && (
+        <ProductFilterKeywordsModal userId={user.id} onClose={() => setKeywordModalOpen(false)} onSaved={applyKeywordSettings} />
+      )}
       <Suspense fallback={null}>
         <ProductDetailModal productId={selectedProductId ?? ""} open={Boolean(selectedProductId)} onClose={() => setSelectedProductId(null)} boardType={boardType} />
       </Suspense>

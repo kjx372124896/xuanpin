@@ -341,6 +341,7 @@ model User {
   employmentStatus             EmploymentStatus      @default(ACTIVE) @map("员工状态")
   accountStatus                AccountStatus         @default(ACTIVE) @map("账号状态")
   canImport                    Boolean               @default(false) @map("允许导入")
+  productFilterKeywords        String[]              @default([]) @map("商品过滤关键词")
   createdAt                    DateTime              @default(now()) @map("创建时间")
   updatedAt                    DateTime              @updatedAt @map("更新时间")
   sessions                     LoginSession[]

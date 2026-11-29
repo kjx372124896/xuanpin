@@ -28,6 +28,7 @@ type ProductListQuery = {
   consecutiveWeekCountMax?: number;
   aiMetricsStatus?: AiMetricsStatus;
   favoritesOnly?: boolean;
+  blockedOnly?: boolean;
   boardType?: ProductBoardType;
   userId: string;
   sort?: string;
@@ -156,6 +157,49 @@ export class ProductsService {
   private readonly listQueryWaiters: Array<() => void> = [];
 
   constructor(private readonly prisma: PrismaService) {}
+
+  async filterKeywords(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { productFilterKeywords: true },
+    });
+    if (!user) throw new NotFoundException("没有找到当前账号。");
+    return { keywords: user.productFilterKeywords };
+  }
+
+  async saveFilterKeywords(userId: string, input: unknown) {
+    if (!Array.isArray(input) || input.some((value) => typeof value !== "string")) {
+      throw new BadRequestException("过滤关键词必须为文本列表。");
+    }
+    const keywords: string[] = [];
+    const seen = new Set<string>();
+    for (const value of input as string[]) {
+      const keyword = value.trim();
+      if (!keyword) continue;
+      if (keyword.length > 100) throw new BadRequestException("每个过滤关键词最多100个字符。");
+      const key = keyword.toLowerCase();
+      if (!seen.has(key)) keywords.push(keyword);
+      seen.add(key);
+    }
+    await this.prisma.user.update({ where: { id: userId }, data: { productFilterKeywords: keywords } });
+    this.countCache.clear();
+    return { keywords };
+  }
+
+  private async keywordVisibilityWhere(userId: string, blockedOnly = false): Promise<Prisma.ProductWhereInput> {
+    const { keywords } = await this.filterKeywords(userId);
+    if (!keywords.length) return blockedOnly ? { productId: { in: [] } } : {};
+    const matches: Prisma.ProductWhereInput = {
+      OR: keywords.map((keyword) => ({
+        productName: {
+          // contains 使用 LIKE；按字面匹配用户输入的 %、_ 和反斜杠。
+          contains: keyword.replace(/[\\%_]/g, "\\$&"),
+          mode: "insensitive",
+        },
+      })),
+    };
+    return blockedOnly ? matches : { NOT: matches };
+  }
 
   private listingDateFilter(fromValue?: string, toValue?: string): { gte?: Date; lte?: Date } | undefined {
     const normalizeDate = (value?: string) => {
@@ -450,7 +494,8 @@ export class ProductsService {
       throw new BadRequestException("翻页游标缺失，请刷新商品列表后继续翻页。");
     }
     const boardType = query.boardType ?? "NEW_PRODUCT_TRAFFIC";
-    const productConditions: Prisma.ProductWhereInput[] = [];
+    const visibilityWhere = await this.keywordVisibilityWhere(query.userId, query.blockedOnly);
+    const productConditions: Prisma.ProductWhereInput[] = Object.keys(visibilityWhere).length ? [visibilityWhere] : [];
     const listingDate = this.listingDateFilter(query.listingDateFrom, query.listingDateTo);
     if (listingDate) productConditions.push({ listingDate });
     if (query.keyword?.trim()) {
@@ -948,6 +993,8 @@ export class ProductsService {
     const productConditions: Prisma.ProductWhereInput[] = [
       { favorites: { some: { user: memberWhere } } },
     ];
+    const visibilityWhere = await this.keywordVisibilityWhere(query.adminUserId, query.blockedOnly);
+    if (Object.keys(visibilityWhere).length) productConditions.push(visibilityWhere);
     const listingDate = this.listingDateFilter(query.listingDateFrom, query.listingDateTo);
     if (listingDate) productConditions.push({ listingDate });
     if (query.keyword?.trim()) {

@@ -13,6 +13,7 @@ import { AdminService } from "../admin/admin.service";
 import { CategoriesService } from "../categories/categories.service";
 import { buildCategoryRegistryRows } from "./category-registry";
 import { SearchTrendsService } from "../search-trends/search-trends.service";
+import { ProductsService } from "../products/products.service";
 
 const databaseUrl = process.env.SELECTION_TEST_DATABASE_URL;
 if (databaseUrl) {
@@ -25,6 +26,58 @@ const prisma = databaseUrl ? new PrismaClient({ datasourceUrl: databaseUrl }) : 
 after(async () => { await prisma?.$disconnect(); });
 const integration = (name: string, run: () => Promise<void>) => test(name, { skip: !prisma }, run);
 const unique = () => randomBytes(10).toString("hex");
+
+integration("PostgreSQL：商品关键词在两个榜单按账号过滤，特殊符号字面匹配，支持分页、收藏和恢复", async () => {
+  const prefix = `filter-${unique()}`;
+  const users: User[] = [];
+  const productIds = Array.from({ length: 14 }, (_, i) => `${prefix}-${String(i).padStart(2, "0")}`);
+  try {
+    for (const suffix of ["a", "b"]) {
+      users.push(await prisma!.user.create({ data: { username: `${prefix}-${suffix}`, name: suffix, passwordHash: "unused" } }));
+    }
+    for (const [index, productId] of productIds.entries()) {
+      const productName = index < 11 ? `${prefix} 手机壳 ${index}` : index === 11 ? `${prefix} ABC 50%_\\` : index === 12 ? `${prefix} ABC 500xyz` : `${prefix} 普通商品`;
+      await prisma!.product.create({ data: {
+        productId, productName, shopName: prefix,
+        boardStats: { create: ["NEW_PRODUCT_TRAFFIC", "TRANSACTION_GROWTH"].map((boardType) => ({ boardType: boardType as any, latestBuyerMedian: 100 - index })) },
+        favorites: { create: { userId: users[0].id } },
+      } });
+    }
+    const service = new ProductsService(prisma as never);
+    await service.saveFilterKeywords(users[0].id, ["手机壳", "50%_\\"]);
+    assert.deepEqual(await service.filterKeywords(users[0].id), { keywords: ["手机壳", "50%_\\"] });
+    for (const boardType of ["NEW_PRODUCT_TRAFFIC", "TRANSACTION_GROWTH"] as const) {
+      const query = { userId: users[0].id, boardType, keyword: prefix, pageSize: 10 };
+      const visible = await service.list(query);
+      assert.deepEqual(visible.items.map((item) => item.productId), productIds.slice(12));
+      assert.equal(visible.total, 2);
+      const blocked = await service.list({ ...query, blockedOnly: true });
+      assert.equal(blocked.total, 12);
+      assert.deepEqual(blocked.items.map((item) => item.productId), productIds.slice(0, 10));
+      assert.ok(blocked.nextCursor);
+      const next = await service.list({ ...query, blockedOnly: true, page: 2, cursor: blocked.nextCursor! });
+      assert.deepEqual(next.items.map((item) => item.productId), productIds.slice(10, 12));
+      assert.equal(next.total, 12);
+      assert.equal(next.hasNextPage, false);
+      const ownFavorites = await service.list({ ...query, blockedOnly: true, favoritesOnly: true });
+      assert.equal(ownFavorites.total, 12);
+      const teamFavorites = await service.teamFavorites({ ...query, adminUserId: users[0].id, blockedOnly: true });
+      assert.equal(teamFavorites.total, 12);
+      assert.equal((await service.list({ ...query, userId: users[1].id })).total, 14);
+      assert.equal((await service.list({ ...query, userId: users[1].id, blockedOnly: true })).total, 0);
+      await service.saveFilterKeywords(users[0].id, ["手机壳", "abc"]);
+      assert.equal((await service.list({ ...query, blockedOnly: true })).total, 13);
+      await assert.rejects(service.list({ ...query, blockedOnly: true, page: 2, cursor: blocked.nextCursor! }), /筛选/);
+      await service.saveFilterKeywords(users[0].id, ["手机壳", "50%_\\"]);
+    }
+    await service.saveFilterKeywords(users[0].id, []);
+    assert.equal((await service.list({ userId: users[0].id, keyword: prefix })).total, 14);
+    assert.equal((await service.list({ userId: users[0].id, keyword: prefix, blockedOnly: true })).total, 0);
+  } finally {
+    await prisma!.product.deleteMany({ where: { productId: { in: productIds } } });
+    await prisma!.user.deleteMany({ where: { id: { in: users.map((user) => user.id) } } });
+  }
+});
 
 integration("PostgreSQL：归档旧斜杠拆分的空类目，保留真实分支、手工类目和负责人", async () => {
   const migration = await readFile(path.resolve(__dirname, "../../../../prisma/migrations/20261126160000_archive_legacy_category_nodes/migration.sql"), "utf8");

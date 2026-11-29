@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Param, Post, Query, Req } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, Get, Param, Post, Put, Query, Req } from "@nestjs/common";
 import { ProductsService } from "./products.service";
 import type { AuthenticatedRequest } from "../auth/request-user";
 import { Roles } from "../auth/auth.decorators";
@@ -48,6 +48,7 @@ export class ProductsController {
       consecutiveWeekCountMax: numeric(query.consecutiveWeekCountMax),
       aiMetricsStatus: query.aiMetricsStatus === "NOT_FETCHED" || query.aiMetricsStatus === "FETCHED" ? query.aiMetricsStatus : undefined,
       favoritesOnly: query.favoritesOnly === "true" || query.favoritesOnly === true,
+      blockedOnly: query.blockedOnly === "true" || query.blockedOnly === true,
       boardType: parseBoardType(query.boardType),
       userId: request.user.id,
     });
@@ -89,6 +90,7 @@ export class ProductsController {
       aiMetricsStatus: query.aiMetricsStatus === "NOT_FETCHED" || query.aiMetricsStatus === "FETCHED" ? query.aiMetricsStatus : undefined,
       boardType: parseBoardType(query.boardType),
       adminUserId: request.user.id,
+      blockedOnly: query.blockedOnly === "true" || query.blockedOnly === true,
     });
   }
   @Get("categories") categories(
@@ -105,6 +107,12 @@ export class ProductsController {
     return this.productsService.categories(levels, selectedLevel2, parseBoardType(boardType));
   }
   @Get("periods") periods(@Query("boardType") boardType?: string) { return this.productsService.periods(parseBoardType(boardType)); }
+  @Get("filter-keywords") filterKeywords(@Req() request: AuthenticatedRequest) {
+    return this.productsService.filterKeywords(request.user.id);
+  }
+  @Put("filter-keywords") saveFilterKeywords(@Body() body: { keywords?: unknown } | undefined, @Req() request: AuthenticatedRequest) {
+    return this.productsService.saveFilterKeywords(request.user.id, body?.keywords);
+  }
   @Roles("ADMIN", "SUPER_ADMIN")
   @Post("ai-metrics/import") importAiMetrics(@Body() body: { productIds?: unknown; markdown?: unknown } | undefined) {
     return this.productsService.importAiMetrics(body?.productIds, body?.markdown);

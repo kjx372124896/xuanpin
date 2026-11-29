@@ -2,9 +2,75 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ProductsService } from "./products.service";
 
+test("关键词保存按当前账号去空白、去重，支持删除和清空，并拒绝无效输入", async () => {
+  let saved: unknown;
+  const service = new ProductsService({ user: {
+    update: async (args: unknown) => { saved = args; },
+  } } as never);
+  assert.deepEqual(await service.saveFilterKeywords("user-a", [" 手机壳 ", "", "ABC", "abc", "手机壳"]), { keywords: ["手机壳", "ABC"] });
+  assert.deepEqual(saved, { where: { id: "user-a" }, data: { productFilterKeywords: ["手机壳", "ABC"] } });
+  assert.deepEqual(await service.saveFilterKeywords("user-a", []), { keywords: [] });
+  assert.deepEqual(saved, { where: { id: "user-a" }, data: { productFilterKeywords: [] } });
+  const manyKeywords = Array.from({ length: 1000 }, (_, index) => `关键词${index}`);
+  assert.deepEqual(await service.saveFilterKeywords("user-a", manyKeywords), { keywords: manyKeywords });
+  assert.deepEqual(saved, { where: { id: "user-a" }, data: { productFilterKeywords: manyKeywords } });
+  assert.deepEqual(await service.saveFilterKeywords("user-a", Array(201).fill(" 手机壳 ")), { keywords: ["手机壳"] });
+  for (const input of [undefined, "手机壳", [123], ["a".repeat(101)]]) {
+    await assert.rejects(service.saveFilterKeywords("user-a", input));
+  }
+});
+
+for (const boardType of ["NEW_PRODUCT_TRAFFIC", "TRANSACTION_GROWTH"] as const) {
+  for (const blockedOnly of [false, true]) {
+    test(`${boardType}：${blockedOnly ? "屏蔽品" : "正常商品"}在分页和计数前应用当前账号规则，兼容搜索和收藏`, async () => {
+      const calls: Array<{ where: any; take?: number }> = [];
+      const userIds: string[] = [];
+      const service = new ProductsService({
+        user: { findUnique: async ({ where }: any) => { userIds.push(where.id); return { productFilterKeywords: ["手机壳", "50%_\\"] }; } },
+        productBoardStats: {
+          findMany: async (args: any) => { calls.push(args); return []; },
+          count: async (args: any) => { calls.push(args); return 0; },
+        },
+      } as never);
+      await service.list({ userId: "user-a", boardType, blockedOnly, keyword: "店铺", favoritesOnly: true });
+      assert.deepEqual(userIds, ["user-a"]);
+      assert.deepEqual(calls[0].where, calls[1].where);
+      assert.equal(calls[0].where.boardType, boardType);
+      assert.equal(calls[0].take, 21);
+      const conditions = calls[0].where.product.AND;
+      const matches = { OR: [
+        { productName: { contains: "手机壳", mode: "insensitive" } },
+        { productName: { contains: "50\\%\\_\\\\", mode: "insensitive" } },
+      ] };
+      assert.deepEqual(conditions[0], blockedOnly ? matches : { NOT: matches });
+      assert.ok(conditions.some((item: any) => item.favorites?.some.userId === "user-a"));
+      assert.ok(conditions.some((item: any) => item.OR?.some((match: any) => match.shopName?.contains === "店铺")));
+    });
+  }
+}
+
+test("未设置关键词时屏蔽品列表为空，成员收藏使用当前管理员的规则", async () => {
+  let where: any;
+  const service = new ProductsService({
+    user: { findUnique: async ({ where: userWhere }: any) => {
+      assert.equal(userWhere.id, "admin-a");
+      return { productFilterKeywords: [] };
+    } },
+    productBoardStats: {
+      findMany: async (args: any) => { where = args.where; return []; },
+      count: async () => 0,
+    },
+  } as never);
+  const result = await service.teamFavorites({ adminUserId: "admin-a", blockedOnly: true });
+  assert.deepEqual(where.product.AND[1], { productId: { in: [] } });
+  assert.equal(result.total, 0);
+  assert.deepEqual(result.items, []);
+});
+
 test("类目选项按当前榜单类型查询，并按一级、二级类目逐级收窄三级选项", async () => {
   const calls: Array<{ where: Record<string, unknown> }> = [];
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     productHistory: {
       groupBy: async (args: { where: Record<string, unknown> }) => {
         calls.push(args);
@@ -28,6 +94,7 @@ test("类目选项按当前榜单类型查询，并按一级、二级类目逐�
 
 test("未选择一级类目时保留当前榜单的全部一级选项且不展示二级选项", async () => {
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     productHistory: {
       groupBy: async () => [
         { categoryLevel1: "厨房用品", categoryLevel2: "厨房置物架", categoryLevel3: "调料架" },
@@ -48,6 +115,7 @@ test("商品列表按当前榜单读取独立统计，且不向页面返回加�
   let historyQuery: { sql?: string } | undefined;
   const latestWeekStart = new Date("2026-11-02T00:00:00.000Z");
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     productBoardStats: {
       findMany: async (args: { where: Record<string, unknown> }) => {
         statsWhere = args.where;
@@ -219,6 +287,7 @@ test("同一商品同一周期同时存在一级类目和真实二级类目时�
     },
   ];
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     productBoardStats: {
       findMany: async () => [
         makeStats("product-a", "商品A", latestWeekStart),
@@ -251,6 +320,7 @@ test("二级类目筛选直接使用统计表的优先二级类目，不再先�
   let rawQueryCount = 0;
   let statsWhere: Record<string, unknown> | undefined;
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     $queryRaw: async () => {
       rawQueryCount += 1;
       return [];
@@ -280,6 +350,7 @@ test("上架日期筛选直接下推到商品关联条件，不再生成商品ID
   let statsWhere: Record<string, unknown> | undefined;
   let rawQueryCount = 0;
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     $queryRaw: async () => { rawQueryCount += 1; return []; },
     productBoardStats: {
       findMany: async (args: { where: Record<string, unknown> }) => { statsWhere = args.where; return []; },
@@ -306,6 +377,7 @@ test("选中周期的连续上榜筛选使用周期统计表关系，不回传�
   let statsWhere: Record<string, unknown> | undefined;
   let rawQueryCount = 0;
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     $queryRaw: async () => { rawQueryCount += 1; return []; },
     productBoardStats: {
       findMany: async (args: { where: Record<string, unknown> }) => { statsWhere = args.where; return []; },
@@ -339,6 +411,7 @@ test("选中周期的连续上榜筛选使用周期统计表关系，不回传�
 test("商品列表的总数统计与列表查询串行执行，并在15秒内复用相同筛选统计", async () => {
   const calls: string[] = [];
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     productBoardStats: {
       findMany: async () => { calls.push("findMany"); return []; },
       count: async () => { calls.push("count"); return 12; },
@@ -360,6 +433,7 @@ test("商品列表和团队收藏查询共用并发闸门，最多同时执行�
   let active = 0;
   let maximumActive = 0;
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     productBoardStats: {
       findMany: async () => {
         active += 1;
@@ -429,6 +503,7 @@ test("商品列表使用 Keyset 游标和商品ID稳定排序，相同支付买�
     };
   });
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     productBoardStats: {
       findMany: async (args: { where: Record<string, any>; orderBy: unknown; take: number; skip?: number }) => {
         calls.push(args);
@@ -480,6 +555,7 @@ test("支付买家数为空时，Keyset 游标按 nulls last 和商品ID继续�
     return { productId, latestBuyerMedian: null, product: { productId, productName: "商品" + (index + 1) } };
   });
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     productBoardStats: {
       findMany: async (args: { where: Record<string, any> }) => {
         calls.push(args);
@@ -512,6 +588,7 @@ test("最近上榜日期为 NULL 时，nulls first 游标下一页仍包含非�
     };
   });
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     productBoardStats: {
       findMany: async (args: { where: Record<string, any> }) => {
         calls.push(args);
@@ -546,6 +623,7 @@ test("商品名称排序的 Keyset 游标使用商品关联字段比较并保留
     };
   });
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     productBoardStats: {
       findMany: async (args: { where: Record<string, any>; orderBy: unknown }) => {
         calls.push(args);
@@ -598,6 +676,7 @@ test("管理员成员收藏列表同样使用 Keyset 游标，不使用 OFFSET �
     };
   });
   const prisma = {
+    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     productBoardStats: {
       findMany: async (args: { where: Record<string, any>; orderBy: unknown; take: number; skip?: number }) => {
         calls.push(args);
