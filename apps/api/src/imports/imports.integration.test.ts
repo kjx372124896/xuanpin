@@ -3,7 +3,7 @@ import { after, test } from "node:test";
 import { PrismaClient, type ImportBatch, type User } from "@prisma/client";
 import ExcelJS from "exceljs";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { upsertHistories } from "./history-upsert";
@@ -438,6 +438,87 @@ integration("PostgreSQL：真实Excel预览、并发确认、后台串行入库�
     await prisma!.product.deleteMany({ where: { productId } });
     await prisma!.importBatch.deleteMany({ where: { id: { in: batchIds } } });
     await prisma!.category.deleteMany({ where: { categoryLevel1 } });
+    const relative = path.relative(tmpdir(), directory);
+    if (!relative.startsWith("..") && !path.isAbsolute(relative)) await rm(directory, { recursive: true, force: true });
+  }
+});
+
+integration("PostgreSQL：32768个商品导入完成，榜单统计、周期连续上榜和最新类目正确刷新", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "selection-large-import-"));
+  const prefix = `large-import-${unique()}`;
+  const productCount = 32_768;
+  const storagePath = path.join(directory, "large.preview.json");
+  const service = new ImportsService(prisma as never);
+  let batchId: string | undefined;
+  const metric = { raw: "100", min: 100, max: 100, median: 100, valid: true };
+  try {
+    const rows = Array.from({ length: productCount }, (_, index) => ({
+      productId: `${prefix}-${index}`, productName: `商品${index}`,
+      boardType: index % 2 ? "TRANSACTION_GROWTH" : "NEW_PRODUCT_TRAFFIC",
+      weekStart: "2026-11-23", weekEnd: "2026-11-29", rawPeriod: "2026-11-23~2026-11-29",
+      categoryName: `${prefix} / 杯子 / 奶杯`, categoryLevel1: prefix, categoryLevel2: "杯子", categoryLevel3: "奶杯",
+      rank: index + 1, visitor: metric, buyer: metric, cart: metric,
+      productUrl: null, shopName: null, shopType: null, imageUrl: null, trend: null,
+      productKeyword: null, exportTime: null, sourceName: null, sourceRowNumber: index + 2,
+    }));
+    await writeFile(storagePath, JSON.stringify({ version: 1, rows }));
+    const batch = await prisma!.importBatch.create({ data: {
+      status: "QUEUED", totalFiles: 1, totalRows: productCount,
+      files: { create: { originalName: "large.xlsx", sha256: "a".repeat(64), fileSize: 0n, storagePath, rowCount: productCount } },
+    }, include: { files: true } });
+    batchId = batch.id;
+    await prisma!.product.createMany({ data: [
+      { productId: rows[0].productId, productName: "旧商品" },
+      { productId: `${prefix}-unaffected`, productName: "未导入商品" },
+    ] });
+    await upsertHistories(prisma!, "product", [{
+      ...productRow(rows[0].productId, batch.files[0].id, null),
+      weekStart: "2026-11-16", weekEnd: "2026-11-22", rawPeriod: "2026-11-16~2026-11-22",
+      categoryName: `${prefix} / 杯子 / 奶杯`, categoryLevel1: prefix, categoryLevel3: "奶杯",
+    }]);
+    await prisma!.productBoardStats.create({ data: {
+      productId: `${prefix}-unaffected`, boardType: "NEW_PRODUCT_TRAFFIC", historyWeekCount: 7,
+    } });
+
+    await (service as unknown as { processBatch(id: string): Promise<void> }).processBatch(batch.id);
+
+    const saved = await prisma!.importBatch.findUniqueOrThrow({ where: { id: batch.id }, include: { files: true } });
+    assert.equal(saved.status, "COMPLETED", saved.errorSummary ?? "");
+    assert.equal(saved.importedRows, productCount);
+    assert.equal(saved.newProducts, productCount - 1);
+    assert.equal(saved.createdHistories, productCount);
+    assert.equal(saved.updatedHistories, 0);
+    assert.equal(saved.files[0].status, "COMPLETED");
+    assert.equal(saved.files[0].importedCount, productCount);
+    const scope = { productId: { startsWith: `${prefix}-` } };
+    assert.equal(await prisma!.productHistory.count({ where: scope }), productCount + 1);
+    assert.equal(await prisma!.productBoardStats.count({ where: scope }), productCount + 1);
+    assert.equal(await prisma!.productPeriodStreak.count({ where: scope }), productCount + 1);
+    assert.equal(await prisma!.product.count({ where: { ...scope, latestCategoryLevel3: "奶杯" } }), productCount);
+    for (const [index, boardType] of [[0, "NEW_PRODUCT_TRAFFIC"], [1, "TRANSACTION_GROWTH"]] as const) {
+      const stats = await prisma!.productBoardStats.findUniqueOrThrow({ where: {
+        productId_boardType: { productId: rows[index].productId, boardType },
+      } });
+      assert.equal(stats.historyWeekCount, index === 0 ? 2 : 1);
+      assert.equal(stats.historyRecordCount, index === 0 ? 2 : 1);
+      assert.equal(stats.consecutiveWeekCount, index === 0 ? 2 : 1);
+      assert.equal(stats.latestRank, index + 1);
+      assert.equal(Number(stats.latestBuyerMedian), 100);
+      assert.equal(stats.latestCategoryLevel3, "奶杯");
+      const streak = await prisma!.productPeriodStreak.findUniqueOrThrow({ where: {
+        productId_boardType_weekStart: { productId: rows[index].productId, boardType, weekStart: new Date("2026-11-23") },
+      } });
+      assert.equal(streak.consecutiveWeekCount, index === 0 ? 2 : 1);
+    }
+    const unaffected = await prisma!.productBoardStats.findUniqueOrThrow({ where: {
+      productId_boardType: { productId: `${prefix}-unaffected`, boardType: "NEW_PRODUCT_TRAFFIC" },
+    } });
+    assert.equal(unaffected.historyWeekCount, 7);
+  } finally {
+    service.onModuleDestroy();
+    await prisma!.product.deleteMany({ where: { productId: { startsWith: `${prefix}-` } } });
+    if (batchId) await prisma!.importBatch.deleteMany({ where: { id: batchId } });
+    await prisma!.category.deleteMany({ where: { categoryLevel1: prefix } });
     const relative = path.relative(tmpdir(), directory);
     if (!relative.startsWith("..") && !path.isAbsolute(relative)) await rm(directory, { recursive: true, force: true });
   }

@@ -587,17 +587,24 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
 
         const affectedBoardTypes = [...new Set(allRows.map((item) => item.row.boardType))];
         const affectedBoardTypesSql = Prisma.join(affectedBoardTypes.map((value) => Prisma.sql`${value}::"榜单类型"`));
+        // Keep one ID parameter per statement, including queries that reuse the
+        // imported product set in several CTEs. Large batches exceed bind limits
+        // when each ID is interpolated separately.
+        const importedProductsSql = Prisma.sql`imported_products AS (
+          SELECT jsonb_array_elements_text(${JSON.stringify(productIds)}::jsonb) AS "商品ID"
+        )`;
         await this.prisma.$transaction([
           this.prisma.$executeRaw(Prisma.sql`
+            WITH ${importedProductsSql}
             DELETE FROM "商品周期连续上榜统计表"
-            WHERE "商品ID" IN (${Prisma.join(productIds)})
+            WHERE "商品ID" IN (SELECT "商品ID" FROM imported_products)
               AND "榜单类型" IN (${affectedBoardTypesSql})
           `),
           this.prisma.$executeRaw(Prisma.sql`
-            WITH distinct_weeks AS (
+            WITH ${importedProductsSql}, distinct_weeks AS (
               SELECT DISTINCT h."商品ID", h."榜单类型", h."周开始日期"
               FROM "商品上榜历史表" h
-              WHERE h."商品ID" IN (${Prisma.join(productIds)})
+              WHERE h."商品ID" IN (SELECT "商品ID" FROM imported_products)
                 AND h."榜单类型" IN (${affectedBoardTypesSql})
             ),
             islands AS (
@@ -624,14 +631,13 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
           `),
         ]);
 
-        const idsSql = Prisma.join(productIds);
         await this.prisma.$executeRaw(Prisma.sql`
-          WITH latest AS (
+          WITH ${importedProductsSql}, latest AS (
             SELECT DISTINCT ON (h."商品ID", h."榜单类型") h."商品ID", h."榜单类型", h."周开始日期", h."周结束日期", h."类目名称", h."行业排名",
               h."一级类目", h."二级类目", h."三级类目",
               h."访客数原值", h."访客数下限", h."访客数上限", h."访客数中值",
               h."支付买家数原值", h."支付买家数下限", h."支付买家数上限", h."支付买家数中值"
-            FROM "商品上榜历史表" h WHERE h."商品ID" IN (${idsSql})
+            FROM "商品上榜历史表" h WHERE h."商品ID" IN (SELECT "商品ID" FROM imported_products)
             ORDER BY h."商品ID", h."榜单类型", h."周开始日期" DESC,
               CASE WHEN h."二级类目" = '无二级类目' THEN 1 ELSE 0 END ASC,
               CASE WHEN h."三级类目" = '无三级类目' THEN 1 ELSE 0 END ASC,
@@ -640,13 +646,13 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
           counts AS (
             SELECT h."商品ID", h."榜单类型", MIN(h."周开始日期") AS first_week, COUNT(*)::int AS record_count,
               COUNT(DISTINCT h."周开始日期")::int AS week_count
-            FROM "商品上榜历史表" h WHERE h."商品ID" IN (${idsSql}) GROUP BY h."商品ID", h."榜单类型"
+            FROM "商品上榜历史表" h WHERE h."商品ID" IN (SELECT "商品ID" FROM imported_products) GROUP BY h."商品ID", h."榜单类型"
           ),
           week_rows AS (
             SELECT DISTINCT h."商品ID", h."榜单类型", h."周开始日期",
               ROW_NUMBER() OVER (PARTITION BY h."商品ID", h."榜单类型" ORDER BY h."周开始日期" DESC) AS rn,
               MAX(h."周开始日期") OVER (PARTITION BY h."商品ID", h."榜单类型") AS latest_week
-            FROM "商品上榜历史表" h WHERE h."商品ID" IN (${idsSql})
+            FROM "商品上榜历史表" h WHERE h."商品ID" IN (SELECT "商品ID" FROM imported_products)
           ),
           streak AS (
             SELECT "商品ID", "榜单类型", COUNT(*) FILTER (
@@ -694,11 +700,11 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
         `);
 
         await this.prisma.$executeRaw(Prisma.sql`
-          WITH latest AS (
+          WITH ${importedProductsSql}, latest AS (
             SELECT DISTINCT ON (h."商品ID")
               h."商品ID", h."类目名称", h."一级类目", h."二级类目", h."三级类目"
             FROM "商品上榜历史表" h
-            WHERE h."商品ID" IN (${idsSql})
+            WHERE h."商品ID" IN (SELECT "商品ID" FROM imported_products)
             ORDER BY h."商品ID", h."周开始日期" DESC,
               CASE WHEN h."二级类目" = '无二级类目' THEN 1 ELSE 0 END ASC,
               CASE WHEN h."三级类目" = '无三级类目' THEN 1 ELSE 0 END ASC,
