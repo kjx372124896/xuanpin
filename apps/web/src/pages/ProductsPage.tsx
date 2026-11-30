@@ -9,6 +9,7 @@ import { api, errorMessage } from "../api";
 import { useAuth } from "../auth/AuthContext";
 import { useNavigate } from "react-router-dom";
 import { ProductFilterKeywordsModal } from "../components/ProductFilterKeywordsModal";
+import { ProductFavoriteAssignmentModal } from "../components/ProductFavoriteAssignmentModal";
 
 interface Filters {
   keyword?: string;
@@ -178,6 +179,7 @@ export function ProductsPage() {
   const [cursorByPage, setCursorByPage] = useState<Record<number, string | null>>({ 1: null });
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const [favoriteLoadingId, setFavoriteLoadingId] = useState<string | null>(null);
+  const [favoriteAssignmentProduct, setFavoriteAssignmentProduct] = useState<ProductListItem | null>(null);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
   const [teamFavoritesMode, setTeamFavoritesMode] = useState(false);
   const [blockedOnly, setBlockedOnly] = useState(false);
@@ -305,15 +307,15 @@ export function ProductsPage() {
       width: 58,
       align: "center",
       render: (_value, item) => (
-        <Tooltip title={item.isFavorited ? "取消收藏" : "收藏商品"}>
+        <Tooltip title={isAdmin ? "选择人员分配收藏" : item.isFavorited ? "取消收藏" : "收藏商品"}>
           <Button
             type="text"
             size="small"
             className={item.isFavorited ? "favorite-button is-favorited" : "favorite-button"}
             icon={item.isFavorited ? <StarFilled /> : <StarOutlined />}
             loading={favoriteLoadingId === item.productId}
-            aria-label={item.isFavorited ? "取消收藏" : "收藏商品"}
-            onClick={() => void toggleFavorite(item)}
+            aria-label={isAdmin ? "选择人员分配收藏" : item.isFavorited ? "取消收藏" : "收藏商品"}
+            onClick={() => isAdmin ? setFavoriteAssignmentProduct(item) : void toggleFavorite(item)}
           />
         </Tooltip>
       ),
@@ -390,6 +392,18 @@ export function ProductsPage() {
     } finally {
       setFavoriteLoadingId(null);
     }
+  }
+
+  async function refreshFavorites() {
+    await Promise.all([
+      queryClient.cancelQueries({ queryKey: ["products"] }),
+      queryClient.cancelQueries({ queryKey: ["team-favorites"] }),
+    ]);
+    if (filters.favoritesOnly || teamFavoritesMode) resetPagination();
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["products"] }),
+      queryClient.invalidateQueries({ queryKey: ["team-favorites"] }),
+    ]);
   }
 
   async function startAiMetrics() {
@@ -600,6 +614,10 @@ export function ProductsPage() {
       </Card>
       {keywordModalOpen && user && (
         <ProductFilterKeywordsModal userId={user.id} onClose={() => setKeywordModalOpen(false)} onSaved={applyKeywordSettings} />
+      )}
+      {isAdmin && user && favoriteAssignmentProduct && (
+        <ProductFavoriteAssignmentModal product={favoriteAssignmentProduct} userId={user.id}
+          onClose={() => setFavoriteAssignmentProduct(null)} onSaved={refreshFavorites} />
       )}
       <Suspense fallback={null}>
         <ProductDetailModal productId={selectedProductId ?? ""} open={Boolean(selectedProductId)} onClose={() => setSelectedProductId(null)} boardType={boardType} />

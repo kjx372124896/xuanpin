@@ -79,6 +79,46 @@ integration("PostgreSQL：商品关键词在两个榜单按账号过滤，特殊
   }
 });
 
+integration("PostgreSQL：管理员分配收藏保存到所选人员名下，重复分配幂等，数量缓存立即刷新", async () => {
+  const prefix = `assignment-${unique()}`;
+  const users: User[] = [];
+  const service = new ProductsService(prisma as never);
+  try {
+    for (const [index, role, accountStatus, employmentStatus] of [
+      [0, "ADMIN", "ACTIVE", "ACTIVE"], [1, "EMPLOYEE", "ACTIVE", "ACTIVE"],
+      [2, "EMPLOYEE", "ACTIVE", "ACTIVE"], [3, "EMPLOYEE", "DISABLED", "ACTIVE"],
+      [4, "EMPLOYEE", "ACTIVE", "RESIGNED"],
+    ] as const) {
+      users.push(await prisma!.user.create({ data: {
+        username: `${prefix}-${index}`, name: `${prefix}-${index}`, passwordHash: "unused", role, accountStatus, employmentStatus,
+      } }));
+    }
+    await prisma!.product.create({ data: { productId: prefix, productName: prefix, boardStats: { create: { boardType: "NEW_PRODUCT_TRAFFIC" } } } });
+    const people = await service.favoriteAssignees();
+    assert.ok(users.slice(0, 3).every((user) => people.some((person) => person.id === user.id)));
+    assert.ok(users.slice(3).every((user) => !people.some((person) => person.id === user.id)));
+    const query = { userId: users[1].id, keyword: prefix, favoritesOnly: true };
+    assert.equal((await service.list(query)).total, 0);
+    assert.equal((await service.assignFavorite(prefix, [users[0].id, users[1].id])).createdCount, 2);
+    assert.equal((await service.list(query)).total, 1, "分配成功后总数不应复用分配前的缓存");
+    assert.equal((await service.assignFavorite(prefix, [users[0].id, users[1].id, users[1].id])).createdCount, 0);
+    const team = await service.teamFavorites({ adminUserId: users[0].id, keyword: prefix });
+    assert.equal(team.total, 1);
+    assert.deepEqual(new Set(team.items[0].favoriteUsers.map((user) => user.userId)), new Set([users[0].id, users[1].id]));
+    for (const invalidId of [users[3].id, users[4].id, "missing-user"]) {
+      await assert.rejects(service.assignFavorite(prefix, [users[2].id, invalidId]), /部分人员不存在/);
+    }
+    assert.equal(await prisma!.productFavorite.count({ where: { productId: prefix } }), 2);
+    await service.unfavorite(users[0].id, prefix);
+    const saved = await prisma!.productFavorite.findMany({ where: { productId: prefix } });
+    assert.deepEqual(saved.map((favorite) => favorite.userId), [users[1].id]);
+    assert.equal((await service.list({ ...query, userId: users[2].id })).total, 0);
+  } finally {
+    await prisma!.product.deleteMany({ where: { productId: prefix } });
+    await prisma!.user.deleteMany({ where: { id: { in: users.map((user) => user.id) } } });
+  }
+});
+
 integration("PostgreSQL：归档旧斜杠拆分的空类目，保留真实分支、手工类目和负责人", async () => {
   const migration = await readFile(path.resolve(__dirname, "../../../../prisma/migrations/20261126160000_archive_legacy_category_nodes/migration.sql"), "utf8");
   const statements = migration.replace(/^BEGIN;|^COMMIT;/gm, "").split(";").map((sql) => sql.trim()).filter(Boolean);

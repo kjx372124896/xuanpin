@@ -1282,6 +1282,39 @@ export class ProductsService {
     };
   }
 
+  async favoriteAssignees() {
+    return this.prisma.user.findMany({
+      where: { accountStatus: "ACTIVE", employmentStatus: "ACTIVE" },
+      select: { id: true, name: true, username: true, department: true },
+      orderBy: [{ name: "asc" }, { username: "asc" }],
+    });
+  }
+
+  async assignFavorite(productId: string, input: unknown) {
+    if (!Array.isArray(input) || !input.length || input.length > 1000 ||
+      input.some((id) => typeof id !== "string" || !id.trim() || id.length > 100)) {
+      throw new BadRequestException("请选择1至1000名有效人员。");
+    }
+    const userIds = [...new Set(input.map((id: string) => id.trim()))];
+    const assignment = await this.prisma.$transaction(async (tx) => {
+      const product = await tx.product.findUnique({ where: { productId }, select: { productId: true } });
+      if (!product) throw new NotFoundException("没有找到这件商品。");
+      const users = await tx.user.findMany({
+        where: { id: { in: userIds }, accountStatus: "ACTIVE", employmentStatus: "ACTIVE" },
+        select: { id: true },
+      });
+      if (users.length !== userIds.length) {
+        throw new BadRequestException("部分人员不存在、已停用或不在职，请刷新人员列表后重试。");
+      }
+      const result = await tx.productFavorite.createMany({
+        data: userIds.map((userId) => ({ userId, productId })), skipDuplicates: true,
+      });
+      return { productId, userIds, assignedCount: userIds.length, createdCount: result.count };
+    });
+    this.countCache.clear();
+    return assignment;
+  }
+
   async favorite(userId: string, productId: string) {
     const product = await this.prisma.product.findUnique({ where: { productId }, select: { productId: true } });
     if (!product) throw new NotFoundException("没有找到这件商品。");
@@ -1290,11 +1323,13 @@ export class ProductsService {
       create: { userId, productId },
       update: {},
     });
+    this.countCache.clear();
     return { productId, isFavorited: true };
   }
 
   async unfavorite(userId: string, productId: string) {
     await this.prisma.productFavorite.deleteMany({ where: { userId, productId } });
+    this.countCache.clear();
     return { productId, isFavorited: false };
   }
 

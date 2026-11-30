@@ -1,6 +1,74 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ProductsService } from "./products.service";
+import { ProductsController } from "./products.controller";
+import { ROLES_KEY } from "../auth/auth.decorators";
+import { Reflector } from "@nestjs/core";
+import { AuthGuard } from "../auth/auth.guard";
+import { hashDeviceToken } from "../auth/device-binding.service";
+
+test("分配收藏前校验全部人员，去重写入且已有收藏不重复创建", async () => {
+  const writes: unknown[] = [];
+  const scopes: unknown[] = [];
+  const tx = {
+    product: { findUnique: async () => ({ productId: "product-1" }) },
+    user: { findMany: async (args: unknown) => { scopes.push(args); return [{ id: "a" }, { id: "b" }]; } },
+    productFavorite: { createMany: async (args: unknown) => { writes.push(args); return { count: 1 }; } },
+  };
+  const service = new ProductsService({ $transaction: async (run: (client: typeof tx) => unknown) => run(tx) } as never);
+  assert.deepEqual(await service.assignFavorite("product-1", [" a ", "b", "a"]), {
+    productId: "product-1", userIds: ["a", "b"], assignedCount: 2, createdCount: 1,
+  });
+  assert.deepEqual(scopes, [{ where: { id: { in: ["a", "b"] }, accountStatus: "ACTIVE", employmentStatus: "ACTIVE" }, select: { id: true } }]);
+  assert.deepEqual(writes, [{ data: [{ userId: "a", productId: "product-1" }, { userId: "b", productId: "product-1" }], skipDuplicates: true }]);
+  tx.user.findMany = async () => [{ id: "a" }];
+  await assert.rejects(service.assignFavorite("product-1", ["a", "disabled"]), /部分人员不存在/);
+  assert.equal(writes.length, 1, "存在失效人员时不能部分写入");
+});
+
+test("分配收藏拒绝空人员、非法输入及不存在的商品", async () => {
+  let transactions = 0;
+  const tx = { product: { findUnique: async () => null } };
+  const service = new ProductsService({ $transaction: async (run: (client: typeof tx) => unknown) => { transactions += 1; return run(tx); } } as never);
+  for (const value of [undefined, null, "a", [], [null], [123], [" "], ["a".repeat(101)], Array(1001).fill("a")]) {
+    await assert.rejects(service.assignFavorite("missing", value), /请选择/);
+  }
+  assert.equal(transactions, 0);
+  await assert.rejects(service.assignFavorite("missing", ["a"]), /没有找到这件商品/);
+});
+
+test("可分配人员仅返回在职启用账号的姓名、账号及部门", async () => {
+  let scope: unknown;
+  const people = [{ id: "a", name: "张三", username: "zhangsan", department: "选品" }];
+  const service = new ProductsService({ user: { findMany: async (args: unknown) => { scope = args; return people; } } } as never);
+  assert.deepEqual(await service.favoriteAssignees(), people);
+  assert.deepEqual(scope, {
+    where: { accountStatus: "ACTIVE", employmentStatus: "ACTIVE" },
+    select: { id: true, name: true, username: true, department: true },
+    orderBy: [{ name: "asc" }, { username: "asc" }],
+  });
+});
+
+for (const handler of [ProductsController.prototype.favoriteAssignees, ProductsController.prototype.assignFavorite]) {
+  test(`${handler.name}：管理员与超级管理员可调用，普通员工被鉴权层拒绝`, async () => {
+    assert.deepEqual(Reflect.getMetadata(ROLES_KEY, handler), ["ADMIN", "SUPER_ADMIN"]);
+    for (const role of ["EMPLOYEE", "ADMIN", "SUPER_ADMIN"]) {
+      const token = "a".repeat(64);
+      const deviceTokenHash = hashDeviceToken(token);
+      const guard = new AuthGuard(new Reflector(), {
+        loginSession: { findUnique: async () => ({ expiresAt: new Date(Date.now() + 60_000), deviceTokenHash,
+          user: { id: "actor", role, accountStatus: "ACTIVE", employmentStatus: "ACTIVE" } }) },
+        userDeviceBinding: { findUnique: async () => ({ tokenHash: deviceTokenHash }) },
+      } as never);
+      const context = {
+        getHandler: () => handler, getClass: () => ProductsController,
+        switchToHttp: () => ({ getRequest: () => ({ cookies: { sid: "session", device_token: token } }) }),
+      } as never;
+      if (role === "EMPLOYEE") await assert.rejects(guard.canActivate(context), /没有权限/);
+      else assert.equal(await guard.canActivate(context), true);
+    }
+  });
+}
 
 test("关键词保存按当前账号去空白、去重，支持删除和清空，并拒绝无效输入", async () => {
   let saved: unknown;

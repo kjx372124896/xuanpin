@@ -120,6 +120,17 @@ export class ProductsController {
   @Post(":productId/favorite") favorite(@Param("productId") productId: string, @Req() request: AuthenticatedRequest) {
     return this.productsService.favorite(request.user.id, productId);
   }
+  @Roles("ADMIN", "SUPER_ADMIN")
+  @Get("favorite-assignees") favoriteAssignees() {
+    return this.productsService.favoriteAssignees();
+  }
+  @Roles("ADMIN", "SUPER_ADMIN")
+  @Post(":productId/favorite-assignments") assignFavorite(
+    @Param("productId") productId: string,
+    @Body() body: { userIds?: unknown } | undefined,
+  ) {
+    return this.productsService.assignFavorite(productId, body?.userIds);
+  }
   @Delete(":productId/favorite") unfavorite(@Param("productId") productId: string, @Req() request: AuthenticatedRequest) {
     return this.productsService.unfavorite(request.user.id, productId);
   }
