@@ -18,23 +18,19 @@ export function ProductFavoriteAssignmentModal({ product, userId, onClose, onSav
     queryKey: ["product-favorite-assignees", userId],
     queryFn: async ({ signal }) => (await api.get<Assignee[]>("/products/favorite-assignees", { signal })).data,
   });
-  const options = (assignees.data ?? []).map((person) => ({
+  const options = (assignees.data ?? []).filter((person) => person.id !== userId).map((person) => ({
     value: person.id,
-    label: `${person.name}${person.id === userId ? "（我）" : ""} · ${person.username}${person.department ? ` · ${person.department}` : ""}`,
+    label: `${person.name} · ${person.username}${person.department ? ` · ${person.department}` : ""}`,
   }));
 
-  async function save(removeOwn = false) {
-    if (saving || (!removeOwn && !selectedUserIds.length)) return;
+  async function save() {
+    if (saving || !selectedUserIds.length) return;
     setSaving(true);
     try {
       const productPath = `/products/${encodeURIComponent(product.productId)}`;
-      if (removeOwn) {
-        await api.delete(`${productPath}/favorite`);
-      } else {
-        await api.post(`${productPath}/favorite-assignments`, { userIds: selectedUserIds });
-      }
+      await api.post(`${productPath}/favorite-assignments`, { userIds: selectedUserIds });
       await onSaved();
-      message.success(removeOwn ? "已取消我的收藏" : `已分配给 ${selectedUserIds.length} 人，已有收藏会保留`);
+      message.success(`已分配给 ${selectedUserIds.length} 人，已有收藏会保留`);
       onClose();
     } catch (error) {
       message.error(errorMessage(error));
@@ -46,7 +42,6 @@ export function ProductFavoriteAssignmentModal({ product, userId, onClose, onSav
   return (
     <Modal title="分配收藏" open onCancel={onClose} closable={!saving} maskClosable={!saving} keyboard={!saving}
       footer={<Space wrap>
-        {product.isFavorited && <Button danger disabled={saving} onClick={() => void save(true)}>取消我的收藏</Button>}
         <Button disabled={saving} onClick={onClose}>取消</Button>
         <Button type="primary" loading={saving} disabled={!assignees.isSuccess || !selectedUserIds.length} onClick={() => void save()}>确认分配</Button>
       </Space>}>
@@ -56,7 +51,7 @@ export function ProductFavoriteAssignmentModal({ product, userId, onClose, onSav
           <Typography.Text type="secondary">商品ID：{product.productId}</Typography.Text>
         </div>
         <Typography.Paragraph style={{ marginBottom: 0 }}>
-          选择一名或多名人员，将商品加入其收藏。已有收藏会保留，也可以选择自己。
+          选择一名或多名其他人员，将商品加入其收藏。已有收藏会保留，自己的收藏可通过列表中的星标单独操作。
         </Typography.Paragraph>
         {assignees.isError ? (
           <Alert type="error" title="人员列表加载失败" action={<Button size="small" onClick={() => void assignees.refetch()}>重试</Button>} />

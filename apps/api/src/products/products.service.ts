@@ -820,9 +820,8 @@ export class ProductsService {
   }) {
     const page = Math.max(1, Number(query.page ?? 1));
     const pageSize = Math.min(100, Math.max(10, Number(query.pageSize ?? 50)));
-    const memberConditions: Prisma.UserWhereInput[] = [
-      { OR: [{ role: "EMPLOYEE" }, { id: query.adminUserId }] },
-    ];
+    // 成员收藏包含所有角色；接口已限制仅管理员和超级管理员可查看。
+    const memberConditions: Prisma.UserWhereInput[] = [];
     if (query.memberKeyword?.trim()) {
       const memberKeyword = query.memberKeyword.trim();
       memberConditions.push({
@@ -976,9 +975,8 @@ export class ProductsService {
       throw new BadRequestException("翻页游标缺失，请刷新商品列表后继续翻页。");
     }
     const boardType = query.boardType ?? "NEW_PRODUCT_TRAFFIC";
-    const memberConditions: Prisma.UserWhereInput[] = [
-      { OR: [{ role: "EMPLOYEE" }, { id: query.adminUserId }] },
-    ];
+    // 成员收藏包含所有角色；接口已限制仅管理员和超级管理员可查看。
+    const memberConditions: Prisma.UserWhereInput[] = [];
     if (query.memberKeyword?.trim()) {
       const memberKeyword = query.memberKeyword.trim();
       memberConditions.push({

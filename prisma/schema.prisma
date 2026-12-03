@@ -53,6 +53,7 @@ enum ImportFileStatus {
 enum ImportKind {
   PRODUCT_BOARD
   SEARCH_BOARD
+  DOUYIN_SHORT_VIDEO_BOARD
 
   @@map("导入类型")
 }
@@ -277,6 +278,7 @@ model ImportFile {
   batch              ImportBatch         @relation(fields: [batchId], references: [id], onDelete: Cascade)
   histories          ProductHistory[]
   searchHistories    SearchTermHistory[]
+  douyinHistories    DouyinProductHistory[]
 
   @@index([sha256])
   @@index([batchId, status])
@@ -342,6 +344,7 @@ model User {
   accountStatus                AccountStatus         @default(ACTIVE) @map("账号状态")
   canImport                    Boolean               @default(false) @map("允许导入")
   productFilterKeywords        String[]              @default([]) @map("商品过滤关键词")
+  douyinProductFilterKeywords  String[]              @default([]) @map("抖音商品过滤关键词")
   createdAt                    DateTime              @default(now()) @map("创建时间")
   updatedAt                    DateTime              @updatedAt @map("更新时间")
   sessions                     LoginSession[]
@@ -351,12 +354,14 @@ model User {
   deviceAuditLogs              DeviceAuditLog[]      @relation("DeviceAuditTarget")
   actedDeviceAuditLogs         DeviceAuditLog[]      @relation("DeviceAuditActor")
   favorites                    ProductFavorite[]
+  douyinFavorites              DouyinProductFavorite[]
   searchTermFavorites          SearchTermFavorite[]
   dmpCredential                DmpCredential?
   dmpAiRuns                    DmpAiRun[]
   dmpExtensionLink             DmpExtensionLink?
   dmpCollectionTasks           DmpCollectionTask[]   @relation("DmpCollectionTaskCreator")
   assignedCategories           Category[]            @relation("CategoryResponsibleUser")
+  assignedDouyinCategories     DouyinCategory[]      @relation("DouyinCategoryResponsibleUser")
 
   @@index([role, accountStatus, employmentStatus])
   @@map("系统用户表")
@@ -575,4 +580,146 @@ model DmpCollectionBatch {
   @@index([status, nextAttemptAt])
   @@index([taskId, status])
   @@map("达摩盘采集批次表")
+}
+
+model DouyinProduct {
+  productId   String                    @id @map("商品ID") @db.VarChar(80)
+  productName String                    @map("商品名称") @db.Text
+  productUrl  String?                   @map("商品链接") @db.Text
+  shopId      String?                   @map("店铺ID") @db.VarChar(80)
+  shopName    String?                   @map("店铺名称") @db.VarChar(255)
+  imageUrl    String?                   @map("商品图片") @db.Text
+  createdAt   DateTime                  @default(now()) @map("创建时间")
+  updatedAt   DateTime                  @updatedAt @map("更新时间")
+  histories   DouyinProductHistory[]
+  stats       DouyinProductStats?
+  favorites   DouyinProductFavorite[]
+
+  @@index([productName])
+  @@index([shopId])
+  @@index([shopName])
+  @@map("抖音商品主表")
+}
+
+model DouyinCategory {
+  id        String           @id @default(cuid()) @map("类目ID") @db.VarChar(30)
+  name      String           @map("类目名称") @db.VarChar(255)
+  fullPath  String           @map("完整类目路径") @db.Text
+  pathKey   String           @unique @map("路径哈希") @db.Char(64)
+  depth     Int              @map("层级")
+  parentId  String?          @map("父类目ID") @db.VarChar(30)
+  responsibleUserId String?  @map("负责人ID") @db.VarChar(30)
+  responsibleUser User?      @relation("DouyinCategoryResponsibleUser", fields: [responsibleUserId], references: [id], onDelete: SetNull)
+  createdAt DateTime         @default(now()) @map("创建时间")
+  parent    DouyinCategory?  @relation("DouyinCategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children  DouyinCategory[] @relation("DouyinCategoryTree")
+  scopes    DouyinBoardScope[]
+  histories DouyinProductHistory[]
+  stats     DouyinProductStats[]
+
+  @@index([parentId, name])
+  @@index([responsibleUserId])
+  @@index([depth])
+  @@map("抖音类目表")
+}
+
+model DouyinBoardScope {
+  id                String                  @id @default(cuid()) @map("榜单范围ID") @db.VarChar(30)
+  scopeKey          String                  @unique @map("范围唯一键") @db.Char(64)
+  boardType         String                  @default("SHORT_VIDEO") @map("榜单类型") @db.VarChar(40)
+  categoryPath      String                  @map("类目路径") @db.Text
+  categoryId        String                  @map("末级类目ID") @db.VarChar(30)
+  brandType         String                  @default("不限") @map("品牌类型") @db.VarChar(120)
+  priceBandFilter   String                  @default("不限") @map("价格带筛选") @db.VarChar(120)
+  productNameFilter String                  @default("") @map("商品名筛选") @db.Text
+  createdAt         DateTime                @default(now()) @map("创建时间")
+  category          DouyinCategory          @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  histories         DouyinProductHistory[]
+  stats             DouyinProductStats[]
+
+  @@index([categoryId, brandType, priceBandFilter])
+  @@map("抖音榜单范围表")
+}
+
+model DouyinProductHistory {
+  id                String             @id @default(cuid()) @map("历史记录ID") @db.VarChar(30)
+  productId         String             @map("商品ID") @db.VarChar(80)
+  scopeId           String             @map("榜单范围ID") @db.VarChar(30)
+  categoryId        String             @map("类目ID") @db.VarChar(30)
+  weekStart         DateTime           @map("周开始日期") @db.Date
+  weekEnd           DateTime           @map("周结束日期") @db.Date
+  rank              Int?               @map("排名")
+  rankChange        String?            @map("排名变化") @db.VarChar(80)
+  productPriceBand  String?            @map("商品价格带") @db.VarChar(120)
+  dealAmountRaw     String?            @map("成交金额原值") @db.VarChar(120)
+  dealAmountMin     Decimal?           @map("成交金额下限") @db.Decimal(20, 2)
+  dealAmountMax     Decimal?           @map("成交金额上限") @db.Decimal(20, 2)
+  dealAmountMedian  Decimal?           @map("成交金额中值") @db.Decimal(20, 2)
+  clickPeopleRaw    String?            @map("商品点击人数原值") @db.VarChar(120)
+  clickPeopleMin    Decimal?           @map("商品点击人数下限") @db.Decimal(20, 2)
+  clickPeopleMax    Decimal?           @map("商品点击人数上限") @db.Decimal(20, 2)
+  clickPeopleMedian Decimal?           @map("商品点击人数中值") @db.Decimal(20, 2)
+  orderCountRaw     String?            @map("成交订单数原值") @db.VarChar(120)
+  orderCountMin     Decimal?           @map("成交订单数下限") @db.Decimal(20, 2)
+  orderCountMax     Decimal?           @map("成交订单数上限") @db.Decimal(20, 2)
+  orderCountMedian  Decimal?           @map("成交订单数中值") @db.Decimal(20, 2)
+  sourceFileId      String?            @map("来源文件ID") @db.VarChar(30)
+  sourceFileName    String?            @map("来源文件名") @db.Text
+  sourceRowNumber   Int?               @map("来源行号")
+  importedAt        DateTime           @default(now()) @map("导入时间")
+  product           DouyinProduct      @relation(fields: [productId], references: [productId], onDelete: Cascade)
+  scope             DouyinBoardScope   @relation(fields: [scopeId], references: [id], onDelete: Cascade)
+  category          DouyinCategory     @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  sourceFile        ImportFile?        @relation(fields: [sourceFileId], references: [id], onDelete: SetNull)
+
+  @@unique([scopeId, productId, weekStart], map: "抖音短视频榜历史_业务唯一键")
+  @@index([productId, weekStart])
+  @@index([scopeId, weekStart, rank])
+  @@index([categoryId, weekStart])
+  @@map("抖音商品上榜历史表")
+}
+
+model DouyinProductStats {
+  productId               String            @id @map("商品ID") @db.VarChar(80)
+  latestScopeId           String?           @map("最近榜单范围ID") @db.VarChar(30)
+  latestCategoryId        String?           @map("最近类目ID") @db.VarChar(30)
+  latestWeekStart         DateTime?         @map("最近上榜日期") @db.Date
+  latestWeekEnd           DateTime?         @map("最近上榜结束日期") @db.Date
+  latestRank              Int?              @map("最近排名")
+  latestRankChange        String?           @map("最近排名变化") @db.VarChar(80)
+  latestPriceBand         String?           @map("最近商品价格带") @db.VarChar(120)
+  latestDealAmountRaw     String?           @map("最近成交金额原值") @db.VarChar(120)
+  latestDealAmountMin     Decimal?          @map("最近成交金额下限") @db.Decimal(20, 2)
+  latestDealAmountMax     Decimal?          @map("最近成交金额上限") @db.Decimal(20, 2)
+  latestDealAmountMedian  Decimal?          @map("最近成交金额中值") @db.Decimal(20, 2)
+  latestClickPeopleRaw    String?           @map("最近商品点击人数原值") @db.VarChar(120)
+  latestClickPeopleMin    Decimal?          @map("最近商品点击人数下限") @db.Decimal(20, 2)
+  latestClickPeopleMax    Decimal?          @map("最近商品点击人数上限") @db.Decimal(20, 2)
+  latestClickPeopleMedian Decimal?          @map("最近商品点击人数中值") @db.Decimal(20, 2)
+  latestOrderCountRaw     String?           @map("最近成交订单数原值") @db.VarChar(120)
+  latestOrderCountMin     Decimal?          @map("最近成交订单数下限") @db.Decimal(20, 2)
+  latestOrderCountMax     Decimal?          @map("最近成交订单数上限") @db.Decimal(20, 2)
+  latestOrderCountMedian  Decimal?          @map("最近成交订单数中值") @db.Decimal(20, 2)
+  historyWeekCount        Int               @default(0) @map("历史上榜周数")
+  updatedAt               DateTime          @updatedAt @map("更新时间")
+  product                 DouyinProduct     @relation(fields: [productId], references: [productId], onDelete: Cascade)
+  latestScope             DouyinBoardScope? @relation(fields: [latestScopeId], references: [id], onDelete: SetNull)
+  latestCategory          DouyinCategory?   @relation(fields: [latestCategoryId], references: [id], onDelete: SetNull)
+
+  @@index([latestWeekStart])
+  @@index([latestCategoryId, latestWeekStart])
+  @@index([latestOrderCountMedian])
+  @@map("抖音商品榜单统计表")
+}
+
+model DouyinProductFavorite {
+  userId    String        @map("用户ID") @db.VarChar(30)
+  productId String        @map("商品ID") @db.VarChar(80)
+  createdAt DateTime      @default(now()) @map("收藏时间")
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product   DouyinProduct @relation(fields: [productId], references: [productId], onDelete: Cascade)
+
+  @@id([userId, productId])
+  @@index([productId])
+  @@map("抖音商品收藏表")
 }

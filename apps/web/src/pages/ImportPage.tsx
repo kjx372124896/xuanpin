@@ -6,6 +6,7 @@ import type { UploadFile } from "antd/es/upload/interface";
 import dayjs from "dayjs";
 import { api, errorMessage } from "../api";
 import { SearchImportPanel } from "../components/SearchImportPanel";
+import { DouyinImportPanel } from "../components/DouyinImportPanel";
 
 interface PreviewFile {
   id: string; originalName: string; status: string; sheetName: string | null;
@@ -183,6 +184,7 @@ export function ImportPage() {
         items={[
           { key: "PRODUCT_BOARD", label: "商品榜单", children: <ProductImportPanel /> },
           { key: "SEARCH_BOARD", label: "搜索榜单", children: <SearchImportPanel /> },
+          { key: "DOUYIN_SHORT_VIDEO_BOARD", label: "抖音短视频榜", children: <DouyinImportPanel /> },
         ]}
       />
     </div>

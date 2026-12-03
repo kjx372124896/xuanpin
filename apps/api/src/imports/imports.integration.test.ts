@@ -14,6 +14,7 @@ import { CategoriesService } from "../categories/categories.service";
 import { buildCategoryRegistryRows } from "./category-registry";
 import { SearchTrendsService } from "../search-trends/search-trends.service";
 import { ProductsService } from "../products/products.service";
+import { DouyinCategoriesService } from "../categories/douyin-categories.service";
 
 const databaseUrl = process.env.SELECTION_TEST_DATABASE_URL;
 if (databaseUrl) {
@@ -26,6 +27,56 @@ const prisma = databaseUrl ? new PrismaClient({ datasourceUrl: databaseUrl }) : 
 after(async () => { await prisma?.$disconnect(); });
 const integration = (name: string, run: () => Promise<void>) => test(name, { skip: !prisma }, run);
 const unique = () => randomBytes(10).toString("hex");
+
+integration("PostgreSQL：抖音类目独立管理，四级负责人继承覆盖与清除、12周直接导入统计及重复新增校验", async () => {
+  const prefix = `dy-category-${unique()}`;
+  const service = new DouyinCategoriesService(prisma as never);
+  const users: User[] = [];
+  const ids: string[] = [];
+  const scopes: string[] = [];
+  try {
+    for (const role of ["EMPLOYEE", "EMPLOYEE", "ADMIN"] as const) users.push(await prisma!.user.create({ data: { username: `${prefix}-${users.length}`, name: `${prefix}-${users.length}`, passwordHash: "unused", role } }));
+    const root = await service.create({ name: prefix, responsibleUserId: users[0].id }); ids.push(root.id);
+    const child = await service.create({ name: "二级", parentId: root.id }); ids.push(child.id);
+    const third = await service.create({ name: "三级", parentId: child.id, responsibleUserId: users[1].id }); ids.push(third.id);
+    const fourth = await service.create({ name: "四级", parentId: third.id }); ids.push(fourth.id);
+    const fifth = await service.create({ name: "五级", parentId: fourth.id }); ids.push(fifth.id);
+    assert.equal(fifth.depth, 5);
+    await assert.rejects(service.create({ name: "四级", parentId: third.id }), /已经存在/);
+    await assert.rejects(service.create({ name: "错误 / 路径" }), /单级类目名称/);
+    await assert.rejects(service.create({ name: "下级", parentId: "missing" }), /不存在/);
+    await assert.rejects(service.updateResponsible(root.id, users[2].id), /普通员工/);
+    await assert.rejects(service.updateResponsible("missing", users[0].id), /不存在/);
+    const readBranch = async () => (await service.overview()).categories.find((row) => row.id === root.id)!;
+    let branch = await readBranch();
+    assert.equal(branch.children[0].ownerUserId, users[0].id);
+    assert.equal(branch.children[0].children[0].children[0].ownerUserId, users[1].id);
+    assert.equal(branch.children[0].children[0].children[0].inherited, true);
+    await service.updateResponsible(third.id, null);
+    branch = await readBranch();
+    assert.equal(branch.children[0].children[0].children[0].ownerUserId, users[0].id);
+    await service.updateResponsible(root.id, users[1].id);
+    branch = await readBranch();
+    assert.equal(branch.children[0].children[0].children[0].children[0].ownerUserId, users[1].id);
+    await prisma!.douyinProduct.create({ data: { productId: prefix, productName: prefix } });
+    for (const categoryId of [root.id, fourth.id]) {
+      const scope = await prisma!.douyinBoardScope.create({ data: { scopeKey: unique().padEnd(64, "0"), categoryId, categoryPath: categoryId } }); scopes.push(scope.id);
+      const periods = (await service.overview()).periods;
+      await prisma!.douyinProductHistory.createMany({ data: periods.filter((_, index) => categoryId === fourth.id || index === 11).map((period) => ({ productId: prefix, categoryId, scopeId: scope.id, weekStart: new Date(period.weekStart), weekEnd: new Date(period.weekEnd) })) });
+    }
+    branch = await readBranch();
+    assert.equal(branch.weekCounts.filter((week) => week.count > 0).length, 1);
+    assert.ok(branch.children[0].weekCounts.every((week) => week.count === 0));
+    assert.ok(branch.children[0].children[0].children[0].weekCounts.every((week) => week.count === 1));
+    assert.equal(await prisma!.category.count({ where: { categoryLevel1: prefix } }), 0, "抖音类目不写入市场榜单类目表");
+    assert.equal((await prisma!.douyinCategory.findUniqueOrThrow({ where: { id: fourth.id } })).pathKey, (await import("node:crypto")).createHash("sha256").update(fourth.fullPath, "utf8").digest("hex"));
+  } finally {
+    await prisma!.douyinProduct.deleteMany({ where: { productId: prefix } });
+    await prisma!.douyinBoardScope.deleteMany({ where: { id: { in: scopes } } });
+    await prisma!.douyinCategory.deleteMany({ where: { id: { in: ids } } });
+    await prisma!.user.deleteMany({ where: { id: { in: users.map((user) => user.id) } } });
+  }
+});
 
 integration("PostgreSQL：商品关键词在两个榜单按账号过滤，特殊符号字面匹配，支持分页、收藏和恢复", async () => {
   const prefix = `filter-${unique()}`;
@@ -115,6 +166,71 @@ integration("PostgreSQL：管理员分配收藏保存到所选人员名下，重
     assert.equal((await service.list({ ...query, userId: users[2].id })).total, 0);
   } finally {
     await prisma!.product.deleteMany({ where: { productId: prefix } });
+    await prisma!.user.deleteMany({ where: { id: { in: users.map((user) => user.id) } } });
+  }
+});
+
+integration("PostgreSQL：商品成员收藏允许管理员互相查看，含超级管理员，周期、成员筛选、人数与分页一致", async () => {
+  const prefix = `team-visibility-${unique()}`;
+  const users: User[] = [];
+  const productIds = Array.from({ length: 12 }, (_, index) => `${prefix}-${String(index).padStart(2, "0")}`);
+  const service = new ProductsService(prisma as never);
+  const boardTypes = ["NEW_PRODUCT_TRAFFIC", "TRANSACTION_GROWTH"] as const;
+  const currentWeek = new Date("2026-11-23T00:00:00.000Z");
+  try {
+    for (const [index, role] of (["EMPLOYEE", "ADMIN", "ADMIN", "SUPER_ADMIN"] as const).entries()) {
+      users.push(await prisma!.user.create({ data: {
+        username: `${prefix}-${index}`, name: `${prefix}-成员${index}`, department: `${prefix}-部门${index}`,
+        passwordHash: "unused", role,
+      } }));
+    }
+    for (const [index, productId] of productIds.entries()) {
+      const weekStart = index === 11 ? new Date("2026-11-16T00:00:00.000Z") : currentWeek;
+      const weekEnd = new Date(weekStart.getTime() + 6 * 86_400_000);
+      const owners = index === 0 ? users : [users[index === 11 ? 3 : 2]];
+      await prisma!.product.create({ data: {
+        productId, productName: productId,
+        favorites: { create: owners.map((user) => ({ userId: user.id })) },
+        boardStats: { create: boardTypes.map((boardType) => ({ boardType, latestBuyerMedian: 100 - index, latestWeekStart: weekStart, latestWeekEnd: weekEnd })) },
+        histories: { create: boardTypes.map((boardType) => ({ boardType, weekStart, weekEnd, rawPeriod: "测试周期", categoryName: "收藏测试", categoryLevel1: "收藏测试", categoryLevel2: "无二级类目" })) },
+      } });
+    }
+    for (const boardType of boardTypes) {
+      for (const viewer of users.slice(1)) {
+        const query = { adminUserId: viewer.id, keyword: prefix, boardType, pageSize: 10 };
+        const all = await service.teamFavorites(query);
+        assert.equal(all.total, 12, `${viewer.role} 应看到其他管理员和超级管理员的收藏`);
+        assert.equal(all.items[0].favoriteCount, 4);
+        assert.deepEqual(new Set(all.items[0].favoriteUsers.map((user) => user.userId)), new Set(users.map((user) => user.id)));
+        const current = await service.teamFavorites({ ...query, latestWeekStarts: ["2026-11-23"] });
+        assert.equal(current.total, 11);
+        assert.deepEqual(current.items.map((item) => item.productId), productIds.slice(0, 10));
+        assert.equal(current.items[0].isFavorited, true);
+        assert.equal(current.items[1].isFavorited, viewer.id === users[2].id, "星标仍表示当前登录账号自己的收藏");
+        assert.ok(current.nextCursor);
+        const next = await service.teamFavorites({ ...query, latestWeekStarts: ["2026-11-23"], page: 2, cursor: current.nextCursor! });
+        assert.equal(next.total, 11);
+        assert.deepEqual(next.items.map((item) => item.productId), [productIds[10]]);
+        assert.equal(next.hasNextPage, false);
+        for (const memberKeyword of [users[3].name, users[3].username, users[3].department!]) {
+          const selected = await service.teamFavorites({ ...query, memberKeyword });
+          assert.equal(selected.total, 2, "可以按姓名、账号和部门查找超级管理员收藏");
+          assert.deepEqual(selected.items.map((item) => item.productId), [productIds[0], productIds[11]]);
+          assert.ok(selected.items.every((item) => item.favoriteCount === 1 && item.favoriteUsers[0].userId === users[3].id));
+        }
+        const selectedAdmin = await service.teamFavorites({ ...query, memberKeyword: users[2].name, latestWeekStarts: ["2026-11-23"] });
+        assert.equal(selectedAdmin.total, 11, "其他管理员也可通过成员筛选找到");
+      }
+      const ownCounts = [1, 1, 11, 2];
+      for (const [index, viewer] of users.entries()) {
+        assert.equal((await service.list({ userId: viewer.id, keyword: prefix, boardType, favoritesOnly: true })).total, ownCounts[index], "仅看我的收藏仍按账号隔离");
+      }
+    }
+    const legacy = await service.teamFavoritesLegacy({ adminUserId: users[1].id, keyword: prefix });
+    assert.equal(legacy.total, 12, "旧版查询保持相同的成员可见范围");
+    assert.equal(legacy.items[0].favoriteCount, 4);
+  } finally {
+    await prisma!.product.deleteMany({ where: { productId: { in: productIds } } });
     await prisma!.user.deleteMany({ where: { id: { in: users.map((user) => user.id) } } });
   }
 });

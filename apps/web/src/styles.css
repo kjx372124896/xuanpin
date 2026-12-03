@@ -371,6 +371,12 @@ a { color: #315efb; }
 .search-trends-table-card .buyer-trend-cell { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
 .search-trends-table-card .buyer-trend-chart-wrap,
 .search-trends-table-card .buyer-trend-chart { height: 192px; }
+
+/* 抖音选品沿用商品选品趋势图视觉，但让图表严格落在趋势列内，避免挤占相邻指标列。 */
+.douyin-products-page .ant-table-body { height: var(--douyin-table-body-height); }
+.douyin-trend-cell { width: 495px; min-width: 495px; max-width: 495px; }
+.douyin-trend-cell .buyer-trend-chart-wrap,
+.douyin-trend-cell .buyer-trend-chart { width: 495px; }
 .search-trends-page .ant-table-cell { vertical-align: middle; }
 @media (max-width: 760px) {
   .search-trends-table-card .table-heading-actions { width: 100%; justify-content: space-between; flex-wrap: wrap; margin-left: 0; }
@@ -425,6 +431,11 @@ a { color: #315efb; }
 .category-register-table .category-child-row > td { background: #fff; }
 .category-register-table .category-grandchild-row > td { background: #fbfcff; color: #526078; }
 .category-register-table .ant-tag { margin-inline-end: 0; font-size: 10px; }
+.category-register-table.douyin-category-register-table .ant-table.ant-table-small .ant-table-thead > tr > th { padding: 6px; line-height: 17px; }
+.category-register-table.douyin-category-register-table .ant-table.ant-table-small .ant-table-tbody > tr > td { padding: 4px 6px; }
+.douyin-category-register-table .ant-select { font-size: 11px; }
+.douyin-category-register-table .ant-tag { max-width: 100%; padding-inline: 4px; line-height: 18px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.douyin-category-register-table .ant-btn-link { padding-inline: 2px; font-size: 11px; }
 .category-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 12px; color: #7d899d; font-size: 11px; }
 .category-legend > span { display: inline-flex; align-items: center; gap: 5px; }
 

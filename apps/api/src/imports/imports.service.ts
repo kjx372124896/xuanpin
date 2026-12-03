@@ -5,6 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { PrismaService } from "../prisma/prisma.service";
 import type { ImportParseResult, ParsedImportRow } from "./import-parser";
 import type { SearchImportParseResult, ParsedSearchImportRow } from "./search-import-parser";
+import { douyinBusinessKey, douyinHistoryUpsertQuery, douyinProductMetadataQuery, parseDouyinImportFileMeta, readDouyinPreviewRows, type DouyinRowWithFile } from "./douyin-import-utils";
 import { buildCategoryRegistryRows } from "./category-registry";
 import { deduplicateProductImportRows } from "./product-import-dedup";
 import { calculateListingDate } from "../products/listing-date";
@@ -157,6 +158,7 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
     return this.previewQueue.run(async () => {
       const normalizedFiles = files.map((file) => ({ ...file, originalname: normalizeImportFilename(file.originalname) }));
       if (importKind === ImportKind.SEARCH_BOARD) return this.createSearchPreview(normalizedFiles, operatorId);
+      if (importKind === ImportKind.DOUYIN_SHORT_VIDEO_BOARD) return this.createDouyinPreview(normalizedFiles, operatorId);
       return this.createProductPreview(normalizedFiles, operatorId);
     });
   }
@@ -255,6 +257,163 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
       totalFiles: files.length,
       totalRows,
       validRows: fileSummaries.reduce((sum, item) => sum + (item.status === "PREVIEW" ? Number(item.validRows ?? 0) : 0), 0),
+      errorRows,
+      duplicateFiles: fileSummaries.filter((item) => item.status === "DUPLICATE").length,
+      files: fileSummaries,
+      previewRows,
+    };
+  }
+
+  private async createDouyinPreview(files: UploadedFile[], operatorId: string) {
+    const batch = await this.prisma.importBatch.create({
+      data: { operatorId, importKind: ImportKind.DOUYIN_SHORT_VIDEO_BOARD, totalFiles: files.length },
+    });
+    const seenHashes = new Set<string>();
+    const fileItems: Array<{
+      id: string;
+      originalName: string;
+      originalPath: string;
+      status: ImportFileStatus;
+      parsed: import("./douyin-short-video-parser").DouyinImportParseResult | null;
+      parseError: string | null;
+      rowCount: number;
+      rowErrors: Array<{ row: number; productId?: string; message: string }>;
+    }> = [];
+    const candidates: DouyinRowWithFile[] = [];
+    const fileSummaries: Array<Record<string, unknown>> = [];
+    let totalRows = 0;
+    let errorRows = 0;
+
+    for (const file of files) {
+      const hash = sha256(await readFile(file.path));
+      let parsed: import("./douyin-short-video-parser").DouyinImportParseResult | null = null;
+      let parseError: string | null = null;
+      try {
+        parsed = await parseWorkbookFile(file.path, "douyin");
+        if (totalRows + parsed.rowCount > MAX_BATCH_ROWS) throw new Error("单批不能超过25万行，请分批上传。");
+      } catch (error) {
+        parsed = null;
+        parseError = error instanceof Error ? error.message : "抖音短视频榜 Excel 文件解析失败。";
+      }
+      const previous = seenHashes.has(hash) || Boolean(await this.prisma.importFile.findFirst({
+        where: {
+          sha256: hash,
+          status: "COMPLETED",
+          batch: { importKind: ImportKind.DOUYIN_SHORT_VIDEO_BOARD },
+        },
+        select: { id: true },
+      }));
+      seenHashes.add(hash);
+      const status: ImportFileStatus = parseError ? "FAILED" : previous ? "DUPLICATE" : "PREVIEW";
+      const rowCount = parsed?.rowCount ?? 0;
+      const rowErrors = parsed?.errors ?? [];
+      totalRows += rowCount;
+      errorRows += rowErrors.length;
+      const record = await this.prisma.importFile.create({
+        data: {
+          batchId: batch.id,
+          originalName: file.originalname,
+          sha256: hash,
+          fileSize: BigInt(file.size),
+          sheetName: parsed?.sheetName,
+          weekStart: parsed?.weekStart,
+          weekEnd: parsed?.weekEnd,
+          categoryName: parsed?.categoryName,
+          rowCount,
+          errorCount: rowErrors.length,
+          status,
+          storagePath: file.path,
+          errorsJson: JSON.stringify({ parseError, errors: rowErrors.slice(0, 200) }),
+        },
+      });
+      if (parsed && !previous) {
+        for (const row of parsed.rows) candidates.push({ row, fileId: record.id, fileName: file.originalname });
+      }
+      fileItems.push({
+        id: record.id,
+        originalName: file.originalname,
+        originalPath: file.path,
+        status,
+        parsed,
+        parseError,
+        rowCount,
+        rowErrors,
+      });
+    }
+
+    const retained = new Map<string, DouyinRowWithFile>();
+    const duplicateCountsByFile = new Map<string, number>();
+    for (const item of candidates) {
+      const key = douyinBusinessKey(item.row);
+      const previous = retained.get(key);
+      if (previous) duplicateCountsByFile.set(previous.fileId, (duplicateCountsByFile.get(previous.fileId) ?? 0) + 1);
+      retained.set(key, item);
+    }
+    const rowsByFile = new Map<string, import("./douyin-short-video-parser").ParsedDouyinImportRow[]>();
+    for (const item of retained.values()) {
+      const rows = rowsByFile.get(item.fileId) ?? [];
+      rows.push(item.row);
+      rowsByFile.set(item.fileId, rows);
+    }
+
+    for (const item of fileItems) {
+      const duplicateRows = duplicateCountsByFile.get(item.id) ?? 0;
+      const retainedRows = item.status === "PREVIEW" ? rowsByFile.get(item.id) ?? [] : [];
+      if (item.status === "PREVIEW") {
+        const previewPath = `${item.originalPath}.douyin.preview.json`;
+        await writeFile(previewPath, JSON.stringify({ version: 1, rows: retainedRows }), "utf8");
+        await this.prisma.importFile.update({
+          where: { id: item.id },
+          data: {
+            storagePath: previewPath,
+            errorsJson: JSON.stringify({ parseError: item.parseError, errors: item.rowErrors.slice(0, 200), duplicateRows }),
+          },
+        });
+      }
+      fileSummaries.push({
+        id: item.id,
+        originalName: item.originalName,
+        status: item.status,
+        sheetName: item.parsed?.sheetName ?? null,
+        weekStart: item.parsed?.weekStart ? dayKey(item.parsed.weekStart) : null,
+        weekEnd: item.parsed?.weekEnd ? dayKey(item.parsed.weekEnd) : null,
+        categoryName: item.parsed?.categoryName ?? null,
+        scopeCount: item.parsed?.scopeCount ?? 0,
+        rowCount: item.rowCount,
+        validRows: retainedRows.length,
+        duplicateRows,
+        errorCount: item.rowErrors.length,
+        parseError: item.parseError,
+        errors: item.rowErrors.slice(0, 20),
+      });
+    }
+
+    const previewRows = [...retained.values()].slice(0, 20).map(({ row }) => ({
+      scopeKey: row.scopeKey,
+      productId: row.productId,
+      productName: row.productName,
+      categoryName: row.categoryName,
+      weekStart: dayKey(row.weekStart),
+      weekEnd: dayKey(row.weekEnd),
+      rank: row.rank,
+      productPriceBand: row.productPriceBand,
+      dealAmount: row.dealAmount,
+      clickPeople: row.clickPeople,
+      orderCount: row.orderCount,
+    }));
+    const duplicateRows = [...duplicateCountsByFile.values()].reduce((sum, value) => sum + value, 0);
+    await this.prisma.importBatch.update({
+      where: { id: batch.id },
+      data: { totalRows, errorRows, duplicateRows },
+    });
+    return {
+      batchId: batch.id,
+      importKind: ImportKind.DOUYIN_SHORT_VIDEO_BOARD,
+      status: "PREVIEW",
+      totalFiles: files.length,
+      totalRows,
+      validRows: fileSummaries.reduce((sum, item) => sum + (item.status === "PREVIEW" ? Number(item.validRows ?? 0) : 0), 0),
+      duplicateRows,
       errorRows,
       duplicateFiles: fileSummaries.filter((item) => item.status === "DUPLICATE").length,
       files: fileSummaries,
@@ -477,6 +636,252 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  private async processDouyinBatch(batch: Prisma.ImportBatchGetPayload<{ include: { files: true } }>) {
+    await this.prisma.importBatch.update({ where: { id: batch.id }, data: { status: "PROCESSING", startedAt: new Date() } });
+    const allRows: DouyinRowWithFile[] = [];
+    const fileErrors = new Map<string, Array<{ row: number; productId?: string; message: string }>>();
+    const fileValidCounts = new Map<string, number>();
+    const fileErrorCounts = new Map<string, number>();
+    const fileDuplicateCounts = new Map<string, number>();
+    let errorRows = 0;
+    let duplicateRows = 0;
+
+    for (const file of batch.files) {
+      if (file.status === "DUPLICATE") {
+        duplicateRows += file.rowCount;
+        continue;
+      }
+      if (file.status !== "PREVIEW") continue;
+      await this.prisma.importFile.update({ where: { id: file.id }, data: { status: "PROCESSING" } });
+      const rows = await readDouyinPreviewRows(file.storagePath);
+      if (allRows.length + rows.length > MAX_BATCH_ROWS) throw new Error("单批不能超过25万行，请分批上传。");
+      const meta = parseDouyinImportFileMeta(file.errorsJson);
+      fileErrors.set(file.id, meta.errors);
+      fileErrorCounts.set(file.id, file.errorCount);
+      fileDuplicateCounts.set(file.id, meta.duplicateRows);
+      errorRows += file.errorCount;
+      duplicateRows += meta.duplicateRows;
+      fileValidCounts.set(file.id, rows.length);
+      for (const row of rows) allRows.push({ row, fileId: file.id, fileName: normalizeImportFilename(file.originalName) });
+    }
+
+    const retained = new Map<string, DouyinRowWithFile>();
+    for (const item of allRows) {
+      const key = douyinBusinessKey(item.row);
+      const previous = retained.get(key);
+      if (previous) {
+        duplicateRows += 1;
+        fileDuplicateCounts.set(previous.fileId, (fileDuplicateCounts.get(previous.fileId) ?? 0) + 1);
+      }
+      retained.set(key, item);
+    }
+    const rowsToWrite = [...retained.values()];
+    fileValidCounts.clear();
+    for (const item of rowsToWrite) fileValidCounts.set(item.fileId, (fileValidCounts.get(item.fileId) ?? 0) + 1);
+
+    let newProducts = 0;
+    let createdHistories = 0;
+    let updatedHistories = 0;
+    const fileImportedCounts = new Map<string, number>();
+
+    if (rowsToWrite.length) {
+      const productById = new Map<string, import("./douyin-short-video-parser").ParsedDouyinImportRow>();
+      for (const item of rowsToWrite) {
+        const current = productById.get(item.row.productId);
+        if (!current || item.row.weekStart > current.weekStart ||
+          (item.row.weekStart.getTime() === current.weekStart.getTime() && item.row.categoryPath.length >= current.categoryPath.length)) {
+          productById.set(item.row.productId, item.row);
+        }
+      }
+      const productIds = [...productById.keys()];
+      const productRows = [...productById.values()];
+      for (let index = 0; index < productRows.length; index += 1000) {
+        const result = await this.prisma.douyinProduct.createMany({
+          data: productRows.slice(index, index + 1000).map((row) => ({
+            productId: row.productId,
+            productName: row.productName,
+            productUrl: row.productUrl,
+            shopId: row.shopId,
+            shopName: row.shopName,
+            imageUrl: row.imageUrl,
+          })),
+          skipDuplicates: true,
+        });
+        newProducts += result.count;
+      }
+      await this.prisma.$executeRaw(douyinProductMetadataQuery(productRows));
+
+      const categoryPaths = new Map<string, { name: string; fullPath: string; depth: number; parentPath: string | null; pathKey: string }>();
+      for (const { row } of rowsToWrite) {
+        const parts: string[] = [];
+        for (const name of row.categoryPath) {
+          parts.push(name);
+          const fullPath = parts.join(" / ");
+          categoryPaths.set(fullPath, {
+            name,
+            fullPath,
+            depth: parts.length,
+            parentPath: parts.length > 1 ? parts.slice(0, -1).join(" / ") : null,
+            pathKey: createHash("sha256").update(fullPath, "utf8").digest("hex"),
+          });
+        }
+      }
+      const categoryIdByPath = new Map<string, string>();
+      const orderedCategories = [...categoryPaths.values()].sort((a, b) => a.depth - b.depth || a.fullPath.localeCompare(b.fullPath));
+      for (const category of orderedCategories) {
+        const parentId = category.parentPath ? categoryIdByPath.get(category.parentPath) ?? null : null;
+        const saved = await this.prisma.douyinCategory.upsert({
+          where: { pathKey: category.pathKey },
+          create: { name: category.name, fullPath: category.fullPath, pathKey: category.pathKey, depth: category.depth, parentId },
+          update: { name: category.name, fullPath: category.fullPath, depth: category.depth, parentId },
+          select: { id: true },
+        });
+        categoryIdByPath.set(category.fullPath, saved.id);
+      }
+
+      const scopeByKey = new Map<string, string>();
+      for (const { row } of rowsToWrite) {
+        if (scopeByKey.has(row.scopeKey)) continue;
+        const categoryId = categoryIdByPath.get(row.categoryName);
+        if (!categoryId) throw new Error(`无法建立抖音类目节点：${row.categoryName}`);
+        const scope = await this.prisma.douyinBoardScope.upsert({
+          where: { scopeKey: row.scopeKey },
+          create: {
+            scopeKey: row.scopeKey,
+            boardType: "SHORT_VIDEO",
+            categoryPath: row.categoryName,
+            categoryId,
+            brandType: row.brandType,
+            priceBandFilter: row.priceBandFilter,
+            productNameFilter: row.productNameFilter,
+          },
+          update: {
+            categoryPath: row.categoryName,
+            categoryId,
+            brandType: row.brandType,
+            priceBandFilter: row.priceBandFilter,
+            productNameFilter: row.productNameFilter,
+          },
+          select: { id: true },
+        });
+        scopeByKey.set(row.scopeKey, scope.id);
+      }
+
+      const historyRows = rowsToWrite.map((item) => {
+        const scopeId = scopeByKey.get(item.row.scopeKey);
+        const categoryId = categoryIdByPath.get(item.row.categoryName);
+        if (!scopeId || !categoryId) throw new Error("抖音榜单范围或类目映射缺失。");
+        return { ...item, scopeId, categoryId };
+      });
+      for (let index = 0; index < historyRows.length; index += 500) {
+        const chunk = historyRows.slice(index, index + 500);
+        const written = await this.prisma.$queryRaw<Array<{ fileId: string | null; inserted: boolean }>>(
+          douyinHistoryUpsertQuery(chunk),
+        );
+        createdHistories += written.filter((row) => row.inserted).length;
+        updatedHistories += written.filter((row) => !row.inserted).length;
+        for (const row of written) {
+          if (row.fileId) fileImportedCounts.set(row.fileId, (fileImportedCounts.get(row.fileId) ?? 0) + 1);
+        }
+      }
+
+      const importedProductsSql = Prisma.sql`imported_products AS (
+        SELECT jsonb_array_elements_text(${JSON.stringify(productIds)}::jsonb) AS "商品ID"
+      )`;
+      await this.prisma.$executeRaw(Prisma.sql`
+        WITH ${importedProductsSql},
+        counts AS (
+          SELECT h."商品ID", COUNT(DISTINCT h."周开始日期")::int AS week_count
+          FROM "抖音商品上榜历史表" h
+          WHERE h."商品ID" IN (SELECT "商品ID" FROM imported_products)
+          GROUP BY h."商品ID"
+        ),
+        latest AS (
+          SELECT DISTINCT ON (h."商品ID")
+            h."商品ID", h."榜单范围ID", h."类目ID", h."周开始日期", h."周结束日期",
+            h."排名", h."排名变化", h."商品价格带",
+            h."成交金额原值", h."成交金额下限", h."成交金额上限", h."成交金额中值",
+            h."商品点击人数原值", h."商品点击人数下限", h."商品点击人数上限", h."商品点击人数中值",
+            h."成交订单数原值", h."成交订单数下限", h."成交订单数上限", h."成交订单数中值"
+          FROM "抖音商品上榜历史表" h
+          INNER JOIN "抖音类目表" c ON c."类目ID" = h."类目ID"
+          WHERE h."商品ID" IN (SELECT "商品ID" FROM imported_products)
+          ORDER BY h."商品ID", h."周开始日期" DESC, c."层级" DESC, h."导入时间" DESC, h."榜单范围ID" ASC
+        )
+        INSERT INTO "抖音商品榜单统计表" (
+          "商品ID", "最近榜单范围ID", "最近类目ID", "最近上榜日期", "最近上榜结束日期",
+          "最近排名", "最近排名变化", "最近商品价格带",
+          "最近成交金额原值", "最近成交金额下限", "最近成交金额上限", "最近成交金额中值",
+          "最近商品点击人数原值", "最近商品点击人数下限", "最近商品点击人数上限", "最近商品点击人数中值",
+          "最近成交订单数原值", "最近成交订单数下限", "最近成交订单数上限", "最近成交订单数中值",
+          "历史上榜周数", "更新时间"
+        )
+        SELECT
+          l."商品ID", l."榜单范围ID", l."类目ID", l."周开始日期", l."周结束日期",
+          l."排名", l."排名变化", l."商品价格带",
+          l."成交金额原值", l."成交金额下限", l."成交金额上限", l."成交金额中值",
+          l."商品点击人数原值", l."商品点击人数下限", l."商品点击人数上限", l."商品点击人数中值",
+          l."成交订单数原值", l."成交订单数下限", l."成交订单数上限", l."成交订单数中值",
+          c.week_count, now()
+        FROM latest l JOIN counts c ON c."商品ID" = l."商品ID"
+        ON CONFLICT ("商品ID") DO UPDATE SET
+          "最近榜单范围ID" = EXCLUDED."最近榜单范围ID",
+          "最近类目ID" = EXCLUDED."最近类目ID",
+          "最近上榜日期" = EXCLUDED."最近上榜日期",
+          "最近上榜结束日期" = EXCLUDED."最近上榜结束日期",
+          "最近排名" = EXCLUDED."最近排名",
+          "最近排名变化" = EXCLUDED."最近排名变化",
+          "最近商品价格带" = EXCLUDED."最近商品价格带",
+          "最近成交金额原值" = EXCLUDED."最近成交金额原值",
+          "最近成交金额下限" = EXCLUDED."最近成交金额下限",
+          "最近成交金额上限" = EXCLUDED."最近成交金额上限",
+          "最近成交金额中值" = EXCLUDED."最近成交金额中值",
+          "最近商品点击人数原值" = EXCLUDED."最近商品点击人数原值",
+          "最近商品点击人数下限" = EXCLUDED."最近商品点击人数下限",
+          "最近商品点击人数上限" = EXCLUDED."最近商品点击人数上限",
+          "最近商品点击人数中值" = EXCLUDED."最近商品点击人数中值",
+          "最近成交订单数原值" = EXCLUDED."最近成交订单数原值",
+          "最近成交订单数下限" = EXCLUDED."最近成交订单数下限",
+          "最近成交订单数上限" = EXCLUDED."最近成交订单数上限",
+          "最近成交订单数中值" = EXCLUDED."最近成交订单数中值",
+          "历史上榜周数" = EXCLUDED."历史上榜周数",
+          "更新时间" = now()
+      `);
+    }
+
+    for (const file of batch.files) {
+      if (file.status !== "PREVIEW") continue;
+      const errors = fileErrors.get(file.id) ?? [];
+      const validCount = fileValidCounts.get(file.id) ?? 0;
+      const duplicateCount = fileDuplicateCounts.get(file.id) ?? 0;
+      await this.prisma.importFile.update({
+        where: { id: file.id },
+        data: {
+          status: validCount || duplicateCount ? "COMPLETED" : "FAILED",
+          importedCount: fileImportedCounts.get(file.id) ?? 0,
+          errorCount: fileErrorCounts.get(file.id) ?? errors.length,
+          errorsJson: JSON.stringify({ parseError: null, errors: errors.slice(0, 200), duplicateRows: duplicateCount }),
+        },
+      });
+    }
+
+    const importedRows = createdHistories + updatedHistories;
+    await this.prisma.importBatch.update({
+      where: { id: batch.id },
+      data: {
+        status: importedRows || duplicateRows ? "COMPLETED" : "FAILED",
+        importedRows,
+        duplicateRows,
+        errorRows,
+        newProducts,
+        createdHistories,
+        updatedHistories,
+        errorSummary: errorRows ? `有 ${errorRows} 行抖音短视频榜数据未通过校验，详情请查看各文件错误明细。` : null,
+        completedAt: new Date(),
+      },
+    });
+  }
+
   private async processBatch(batchId: string) {
     if (this.processing.has(batchId)) return;
     this.processing.add(batchId);
@@ -485,6 +890,10 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
       if (!batch || batch.status !== "QUEUED") return;
       if (batch.importKind === ImportKind.SEARCH_BOARD) {
         await this.processSearchBatch(batch);
+        return;
+      }
+      if (batch.importKind === ImportKind.DOUYIN_SHORT_VIDEO_BOARD) {
+        await this.processDouyinBatch(batch);
         return;
       }
       await this.prisma.importBatch.update({ where: { id: batchId }, data: { status: "PROCESSING", startedAt: new Date() } });

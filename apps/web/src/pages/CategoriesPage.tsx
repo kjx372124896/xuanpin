@@ -8,6 +8,7 @@ import type { ColumnsType } from "antd/es/table";
 import dayjs from "dayjs";
 import { useAuth } from "../auth/AuthContext";
 import { api, errorMessage } from "../api";
+import { DouyinCategoriesPanel } from "../components/DouyinCategoriesPanel";
 import {
   CATEGORY_LEVELS, childImportBranches, getLevelImportProgress, grandchildImportBranches,
   hasIncompleteImport, parentImportBranches,
@@ -103,7 +104,7 @@ export function CategoriesPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const isAdmin = user?.role === "ADMIN" || user?.role === "SUPER_ADMIN";
-  const [activeTab, setActiveTab] = useState<"market" | "search">("market");
+  const [activeTab, setActiveTab] = useState<"market" | "search" | "douyin">("market");
   const [mineOnly, setMineOnly] = useState(false);
   const [boardType, setBoardType] = useState<"NEW_PRODUCT_TRAFFIC" | "TRANSACTION_GROWTH">("NEW_PRODUCT_TRAFFIC");
   const [searchTermType, setSearchTermType] = useState<"搜索词" | "核心词">("搜索词");
@@ -117,6 +118,7 @@ export function CategoriesPage() {
   const overviewQuery = useQuery({
     queryKey: ["categoriesOverview", boardType],
     queryFn: async () => (await api.get<CategoriesOverview>("/categories/overview", { params: { boardType } })).data,
+    enabled: activeTab === "market",
     staleTime: 30_000,
   });
   const searchOverviewQuery = useQuery({
@@ -424,9 +426,9 @@ export function CategoriesPage() {
         <div>
           <div className="eyebrow">CATEGORY TRACKING</div>
           <Typography.Title level={2}>类目管理</Typography.Title>
-          <Typography.Text type="secondary">{isSearchTab ? "一级、二级、三级导入状态分别统计最近12周的直接导入数据；搜索词和核心词独立检查，每周7天都有记录才算完整。" : "分别查看新品流量和交易增速最近12周的导入情况；一级、二级、三级导入状态独立判断。"}</Typography.Text>
+          <Typography.Text type="secondary">{activeTab === "douyin" ? "查看抖音短视频榜各级类目最近12周的导入情况，支持逐级分配负责人，各级直接导入状态独立判断。" : isSearchTab ? "一级、二级、三级导入状态分别统计最近12周的直接导入数据；搜索词和核心词独立检查，每周7天都有记录才算完整。" : "分别查看新品流量和交易增速最近12周的导入情况；一级、二级、三级导入状态独立判断。"}</Typography.Text>
         </div>
-        {isAdmin && (
+        {isAdmin && activeTab !== "douyin" && (
           <Space wrap>
             <Button icon={<PlusOutlined />} onClick={() => openCreate("parent")}>新增一级类目</Button>
             <Button icon={<PlusOutlined />} onClick={() => openCreate("child")}>新增二级类目</Button>
@@ -437,13 +439,15 @@ export function CategoriesPage() {
 
       <Tabs
         activeKey={activeTab}
-        onChange={(key) => setActiveTab(key as "market" | "search")}
+        onChange={(key) => { setActiveTab(key as "market" | "search" | "douyin"); setCategoryModalOpen(false); }}
         items={[
           { key: "market", label: "市场榜单", children: <></> },
           { key: "search", label: "搜索词榜单", children: <></> },
+          { key: "douyin", label: "抖音榜单", children: <></> },
         ]}
       />
 
+      {activeTab === "douyin" ? <DouyinCategoriesPanel /> : <>
       <div className="import-summary-grid category-summary-grid">
         <div><span>统计各级类目</span><strong>{summary.total}</strong></div>
         <div><span>最近12周已完成</span><strong>{summary.complete}</strong></div>
@@ -517,6 +521,7 @@ export function CategoriesPage() {
         </div>
       </Card>
 
+      </>}
       <Modal
         title={categoryType === "parent" ? "新增一级类目" : categoryType === "child" ? "新增二级类目" : "新增三级类目"}
         open={categoryModalOpen}

@@ -1,0 +1,4 @@
+ALTER TABLE "抖音类目表" ADD COLUMN "负责人ID" VARCHAR(30);
+CREATE INDEX "抖音类目表_负责人ID_idx" ON "抖音类目表"("负责人ID");
+ALTER TABLE "抖音类目表" ADD CONSTRAINT "抖音类目表_负责人ID_fkey"
+  FOREIGN KEY ("负责人ID") REFERENCES "系统用户表"("用户ID") ON DELETE SET NULL ON UPDATE CASCADE;

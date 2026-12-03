@@ -49,7 +49,7 @@ test("可分配人员仅返回在职启用账号的姓名、账号及部门", as
   });
 });
 
-for (const handler of [ProductsController.prototype.favoriteAssignees, ProductsController.prototype.assignFavorite]) {
+for (const handler of [ProductsController.prototype.favoriteAssignees, ProductsController.prototype.assignFavorite, ProductsController.prototype.teamFavorites]) {
   test(`${handler.name}：管理员与超级管理员可调用，普通员工被鉴权层拒绝`, async () => {
     assert.deepEqual(Reflect.getMetadata(ROLES_KEY, handler), ["ADMIN", "SUPER_ADMIN"]);
     for (const role of ["EMPLOYEE", "ADMIN", "SUPER_ADMIN"]) {

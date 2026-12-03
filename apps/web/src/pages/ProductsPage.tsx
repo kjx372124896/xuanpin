@@ -307,17 +307,22 @@ export function ProductsPage() {
       width: 58,
       align: "center",
       render: (_value, item) => (
-        <Tooltip title={isAdmin ? "选择人员分配收藏" : item.isFavorited ? "取消收藏" : "收藏商品"}>
-          <Button
-            type="text"
-            size="small"
-            className={item.isFavorited ? "favorite-button is-favorited" : "favorite-button"}
-            icon={item.isFavorited ? <StarFilled /> : <StarOutlined />}
-            loading={favoriteLoadingId === item.productId}
-            aria-label={isAdmin ? "选择人员分配收藏" : item.isFavorited ? "取消收藏" : "收藏商品"}
-            onClick={() => isAdmin ? setFavoriteAssignmentProduct(item) : void toggleFavorite(item)}
-          />
-        </Tooltip>
+        <Space orientation="vertical" size={4}>
+          <Tooltip title={item.isFavorited ? "取消收藏" : "收藏商品"}>
+            <Button
+              type="text"
+              size="small"
+              className={item.isFavorited ? "favorite-button is-favorited" : "favorite-button"}
+              icon={item.isFavorited ? <StarFilled /> : <StarOutlined />}
+              loading={favoriteLoadingId === item.productId}
+              aria-label={item.isFavorited ? "取消收藏" : "收藏商品"}
+              aria-pressed={item.isFavorited}
+              onClick={() => void toggleFavorite(item)}
+            />
+          </Tooltip>
+          {isAdmin && <Button type="link" size="small" aria-label="分配收藏" style={{ paddingInline: 0 }}
+            onClick={() => setFavoriteAssignmentProduct(item)}>分配</Button>}
+        </Space>
       ),
     },
     { title: "趋势", key: "buyerTrend", width: 525, render: (_value, item) => <BuyerTrend points={item.buyerTrend} /> },

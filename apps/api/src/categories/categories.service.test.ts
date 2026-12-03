@@ -2,6 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { CategoriesService } from "./categories.service";
 import { CategoriesController } from "./categories.controller";
+import { DouyinCategoriesController } from "./douyin-categories.controller";
+import { ROLES_KEY } from "../auth/auth.decorators";
+
+test("抖音类目概览向登录用户开放，新增与分配负责人仅允许管理员和超级管理员", () => {
+  assert.equal(Reflect.getMetadata(ROLES_KEY, DouyinCategoriesController.prototype.overview), undefined);
+  for (const method of ["create", "updateResponsible"] as const) {
+    assert.deepEqual(Reflect.getMetadata(ROLES_KEY, DouyinCategoriesController.prototype[method]), ["ADMIN", "SUPER_ADMIN"]);
+  }
+});
 
 const NO_SECOND = "无二级类目";
 const NO_THIRD = "无三级类目";

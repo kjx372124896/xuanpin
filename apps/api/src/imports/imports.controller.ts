@@ -11,6 +11,7 @@ import { ImportsService } from "./imports.service";
 function parseImportKind(value?: string): ImportKind {
   if (!value || value === ImportKind.PRODUCT_BOARD) return ImportKind.PRODUCT_BOARD;
   if (value === ImportKind.SEARCH_BOARD) return ImportKind.SEARCH_BOARD;
+  if (value === ImportKind.DOUYIN_SHORT_VIDEO_BOARD) return ImportKind.DOUYIN_SHORT_VIDEO_BOARD;
   throw new BadRequestException("导入类型无效。");
 }
 

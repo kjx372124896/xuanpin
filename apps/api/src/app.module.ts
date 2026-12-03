@@ -10,9 +10,10 @@ import { ProductsModule } from "./products/products.module";
 import { DmpModule } from "./dmp/dmp.module";
 import { CategoriesModule } from "./categories/categories.module";
 import { SearchTrendsModule } from "./search-trends/search-trends.module";
+import { DouyinProductsModule } from "./douyin-products/douyin-products.module";
 
 @Module({
-  imports: [PrismaModule, AuthModule, AdminModule, ProductsModule, ImportsModule, DmpModule, CategoriesModule, SearchTrendsModule],
+  imports: [PrismaModule, AuthModule, AdminModule, ProductsModule, ImportsModule, DmpModule, CategoriesModule, SearchTrendsModule, DouyinProductsModule],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useExisting: AuthGuard }],
 })

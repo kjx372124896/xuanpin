@@ -22,7 +22,7 @@ function dateKey(date: Date) {
   return date.toISOString().slice(0, 10);
 }
 
-function lastTwelveCompletedWeeks(now = new Date()) {
+export function lastTwelveCompletedWeeks(now = new Date()) {
   const dayFromMonday = (now.getUTCDay() + 6) % 7;
   const currentWeekStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - dayFromMonday);
   const latestCompletedWeek = currentWeekStart - WEEK_MS;
