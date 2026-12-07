@@ -317,12 +317,10 @@ export class DouyinProductsService {
   }
 
   async periods() {
-    const rows = await this.prisma.douyinProductHistory.findMany({
-      distinct: ["weekStart"],
-      orderBy: { weekStart: "desc" },
-      take: 104,
-      select: { weekStart: true },
-    });
+    const rows = await this.prisma.$queryRaw<Array<{ weekStart: Date }>>(Prisma.sql`
+      SELECT DISTINCT "周开始日期" AS "weekStart" FROM "抖音商品上榜历史表"
+      ORDER BY "weekStart" DESC LIMIT 104
+    `);
     return { periods: rows.map((row) => row.weekStart.toISOString().slice(0, 10)) };
   }
 

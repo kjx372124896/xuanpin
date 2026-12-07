@@ -235,7 +235,7 @@ export function ProductsPage() {
   const data = activeQuery.data;
 
   useEffect(() => {
-    const tableBody = tableWrapperRef.current?.querySelector<HTMLElement>(".ant-table-body");
+    const tableBody = tableWrapperRef.current?.querySelector<HTMLElement>(".ant-table-body, .ant-table-tbody-virtual-holder");
     if (tableBody) tableBody.scrollTop = 0;
   }, [page, pageSize, teamFavoritesMode, boardType, blockedOnly, keywordRevision]);
 
@@ -280,6 +280,7 @@ export function ProductsPage() {
             width={120}
             height={120}
             className="product-thumb"
+            loading="lazy"
             fallback="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Crect width='100%25' height='100%25' fill='%23edf1f7'/%3E%3C/svg%3E"
           />
           <div className="product-cell-copy">
@@ -593,6 +594,7 @@ export function ProductsPage() {
         </div>
         <div className="products-table-scroll" ref={tableWrapperRef}>
           <Table<ProductTableRow>
+            virtual
             rowKey="productId"
             columns={columns}
             dataSource={data?.items ?? []}

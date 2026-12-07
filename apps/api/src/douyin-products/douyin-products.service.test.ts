@@ -5,6 +5,17 @@ import { ROLES_KEY } from "../auth/auth.decorators";
 import { DouyinProductsController } from "./douyin-products.controller";
 import { DouyinProductsService } from "./douyin-products.service";
 
+test("抖音周期选项在数据库去重排序并限制104个周期", async () => {
+  let query: any;
+  const service = new DouyinProductsService({ $queryRaw: async (input: unknown) => {
+    query = input;
+    return [{ weekStart: new Date("2026-11-23T00:00:00Z") }];
+  } } as never);
+  assert.deepEqual(await service.periods(), { periods: ["2026-11-23"] });
+  assert.match(query.sql, /SELECT DISTINCT/);
+  assert.match(query.sql, /ORDER BY "weekStart" DESC LIMIT 104/);
+});
+
 test("抖音类目筛选保留逗号，用户身份取自登录会话", () => {
   const controller = new DouyinProductsController({ list: (query: unknown) => query } as never);
   const result = controller.list({ categoryPaths: JSON.stringify(["家居 / 居家,日用", "服饰"]), userId: "forged", favoritesOnly: "true", blockedOnly: "true" }, { user: { id: "actual" } } as never) as any;

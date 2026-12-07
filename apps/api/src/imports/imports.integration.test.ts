@@ -28,6 +28,37 @@ after(async () => { await prisma?.$disconnect(); });
 const integration = (name: string, run: () => Promise<void>) => test(name, { skip: !prisma }, run);
 const unique = () => randomBytes(10).toString("hex");
 
+integration("PostgreSQL：关键词快速统计与原关联统计一致，保留大小写和特殊符号语义", async () => {
+  const prefix = `fast-count-${unique()}`;
+  const user = await prisma!.user.create({ data: {
+    username: prefix, name: prefix, passwordHash: "unused", productFilterKeywords: [`${prefix} 50%_\\`, `${prefix} abc`],
+  } });
+  const ids = [0, 1, 2, 3].map((n) => `${prefix}-${n}`);
+  try {
+    await prisma!.product.createMany({ data: ids.map((productId, index) => ({
+      productId, productName: [`${prefix} 50%_\\ A`, `${prefix} 50abcde A`, `${prefix} ABC`, `${prefix} nothing`][index],
+    })) });
+    const boards = ["NEW_PRODUCT_TRAFFIC", "TRANSACTION_GROWTH"] as const;
+    await prisma!.productBoardStats.createMany({ data: boards.flatMap((boardType) => ids.map((productId) => ({ productId, boardType }))) });
+    for (const boardType of boards) {
+      for (const blockedOnly of [false, true]) {
+        const matches = { OR: user.productFilterKeywords.map((keyword) => ({
+          productName: { contains: keyword.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" as const },
+        })) };
+        const expected = await prisma!.productBoardStats.count({ where: {
+          boardType, product: { AND: [blockedOnly ? matches : { NOT: matches }] },
+        } });
+        const result = await new ProductsService(prisma as never).list({ userId: user.id, boardType, blockedOnly });
+        assert.equal(result.total, expected);
+        if (blockedOnly) assert.equal(result.total, 2);
+      }
+    }
+  } finally {
+    await prisma!.product.deleteMany({ where: { productId: { in: ids } } });
+    await prisma!.user.delete({ where: { id: user.id } });
+  }
+});
+
 integration("PostgreSQL：抖音类目独立管理，四级负责人继承覆盖与清除、12周直接导入统计及重复新增校验", async () => {
   const prefix = `dy-category-${unique()}`;
   const service = new DouyinCategoriesService(prisma as never);

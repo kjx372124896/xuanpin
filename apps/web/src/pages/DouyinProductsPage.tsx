@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Card, Checkbox, Empty, Image, Input, InputNumber, Segmented, Select, Space, Table, Tag, Tooltip, Typography, message } from "antd";
 import { FilterOutlined, LinkOutlined, ReloadOutlined, SearchOutlined, StarFilled, StarOutlined } from "@ant-design/icons";
@@ -88,7 +88,7 @@ function metricCell(metric: Metric) {
   );
 }
 
-function DealAmountTrend({ points }: { points: TrendPoint[] }) {
+const DealAmountTrend = memo(function DealAmountTrend({ points }: { points: TrendPoint[] }) {
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const validPoints = points.filter((point) => point.median !== null || point.min !== null || point.max !== null);
   if (!validPoints.length) return <Typography.Text type="secondary">暂无趋势</Typography.Text>;
@@ -195,7 +195,7 @@ function DealAmountTrend({ points }: { points: TrendPoint[] }) {
       </div>
     </div>
   );
-}
+});
 
 function openProductUrl(url: string | null) {
   if (url) window.open(url, "_blank", "noopener,noreferrer");
@@ -359,7 +359,7 @@ export function DouyinProductsPage() {
       title: "商品", dataIndex: "productName", key: "productName", width: 360, fixed: "left",
       render: (_value, item) => (
         <div className="product-cell">
-          <Image src={item.imageUrl || undefined} width={120} height={120} className="product-thumb"
+          <Image src={item.imageUrl || undefined} width={120} height={120} className="product-thumb" loading="lazy"
             fallback="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Crect width='100%25' height='100%25' fill='%23edf1f7'/%3E%3C/svg%3E" />
           <div className="product-cell-copy">
             <div className="product-category" title={item.latestCategoryPath ?? undefined}>{item.latestCategoryPath || "未分类"}</div>
@@ -508,7 +508,7 @@ export function DouyinProductsPage() {
         </div>
         <div className="products-table-scroll" ref={tableWrapperRef}
           style={{ "--douyin-table-body-height": `${tableScrollY}px` } as CSSProperties}>
-          <Table<TableRow> rowKey="productId" columns={columns} dataSource={data?.items ?? []}
+          <Table<TableRow> virtual rowKey="productId" columns={columns} dataSource={data?.items ?? []}
             loading={activeQuery.isLoading || activeQuery.isFetching} pagination={false} size="middle"
             scroll={{ x: scrollX, y: tableScrollY }}
             locale={{ emptyText: <Empty description={blockedOnly ? "暂无符合当前条件的屏蔽品" : "暂无符合条件的抖音商品，请调整筛选条件或导入短视频榜数据"} /> }} />

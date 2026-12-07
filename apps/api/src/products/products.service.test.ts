@@ -1,6 +1,34 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ProductsService } from "./products.service";
+
+test("周期选项在数据库按榜单去重，只返回唯一周期", async () => {
+  const queries: any[] = [];
+  const service = new ProductsService({ $queryRaw: async (query: unknown) => {
+    queries.push(query);
+    return [{ weekStart: new Date("2026-11-23T00:00:00Z") }];
+  } } as never);
+  assert.deepEqual(await service.periods("TRANSACTION_GROWTH"), { periods: ["2026-11-23"] });
+  assert.match(queries[0].sql, /SELECT DISTINCT/);
+  assert.ok(queries[0].values.includes("TRANSACTION_GROWTH"));
+});
+
+test("仅关键词过滤的总数使用正向匹配统计，特殊字符参数化并复用缓存", async () => {
+  for (const blockedOnly of [false, true]) {
+    const queries: any[] = [];
+    const service = new ProductsService({
+      user: { findUnique: async () => ({ productFilterKeywords: ["50%_\\"] }) },
+      productBoardStats: { findMany: async () => [], count: async () => { throw new Error("Unexpected wide join count"); } },
+      $queryRaw: async (query: unknown) => { queries.push(query); return [{ total: 7n }]; },
+    } as never);
+    assert.equal((await service.list({ userId: "member", blockedOnly })).total, 7);
+    assert.equal((await service.list({ userId: "member", blockedOnly })).total, 7);
+    assert.equal(queries.length, 1);
+    assert.ok(queries[0].values.includes("%50\\%\\_\\\\%"));
+    assert.equal(queries[0].sql.includes("50%"), false);
+    assert.equal(queries[0].sql.includes(" - ("), !blockedOnly);
+  }
+});
 import { ProductsController } from "./products.controller";
 import { ROLES_KEY } from "../auth/auth.decorators";
 import { Reflector } from "@nestjs/core";

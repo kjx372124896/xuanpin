@@ -300,6 +300,39 @@ export class ProductsService {
     return entry.promise;
   }
 
+  private async countListTotal(where: Prisma.ProductBoardStatsWhereInput, visibilityWhere: Prisma.ProductWhereInput): Promise<number> {
+    const conditions = (where.product as Prisma.ProductWhereInput | undefined)?.AND;
+    const unfilteredStats = Object.keys(where).every((key) => key === "boardType" || key === "product");
+    if (!unfilteredStats || !Array.isArray(conditions) || typeof where.boardType !== "string") {
+      return this.prisma.productBoardStats.count({ where });
+    }
+    // The product foreign key guarantees that every stats row has its product.
+    if (!conditions.length) return this.prisma.productBoardStats.count({ where: { boardType: where.boardType } });
+    if (conditions.length !== 1 || conditions[0] !== visibilityWhere) return this.prisma.productBoardStats.count({ where });
+    const excluded = Boolean(visibilityWhere.NOT);
+    const matches = (excluded ? visibilityWhere.NOT : visibilityWhere) as Prisma.ProductWhereInput;
+    if (!Array.isArray(matches.OR) || !matches.OR.length) return this.prisma.productBoardStats.count({ where });
+    const patterns = matches.OR.map((condition) => {
+      const name = condition.productName;
+      return typeof name === "object" && name !== null && typeof name.contains === "string" && name.mode === "insensitive"
+        ? `%${name.contains}%` : null;
+    });
+    if (patterns.some((value) => value === null)) return this.prisma.productBoardStats.count({ where });
+    const matching = Prisma.sql`
+      SELECT COUNT(*) FROM "商品榜单统计表" stats
+      JOIN "商品主表" product ON product."商品ID" = stats."商品ID"
+      WHERE stats."榜单类型" = CAST(${where.boardType} AS "榜单类型")
+        AND (${Prisma.join(patterns.map((pattern) => Prisma.sql`product."商品名称" ILIKE ${pattern}`), " OR ")})
+    `;
+    // Count positive keyword matches, then subtract in the same snapshot. Avoid
+    // evaluating a negative name filter across a wide product/stats outer join.
+    const rows = await this.prisma.$queryRaw<Array<{ total: bigint }>>(excluded ? Prisma.sql`
+      SELECT (SELECT COUNT(*) FROM "商品榜单统计表" WHERE "榜单类型" = CAST(${where.boardType} AS "榜单类型"))
+        - (${matching}) AS total
+    ` : Prisma.sql`SELECT (${matching}) AS total`);
+    return Number(rows[0]?.total ?? 0n);
+  }
+
   private productSortConfig(sort?: string, requestedDirection?: string): ProductSortConfig {
     const supported: ProductSortField[] = [
       "latestWeekStart", "latestRank", "historyWeekCount", "consecutiveWeekCount", "productName", "latestBuyerMedian",
@@ -594,7 +627,7 @@ export class ProductsService {
       orderBy,
       take: pageSize + 1,
       include: { product: true },
-    }), () => this.countWithShortCache(JSON.stringify(where), () => this.prisma.productBoardStats.count({ where })));
+    }), () => this.countWithShortCache(JSON.stringify(where), () => this.countListTotal(where, visibilityWhere)));
     const hasNextPage = fetchedItems.length > pageSize;
     const items = fetchedItems.slice(0, pageSize);
     const nextCursor = hasNextPage && items.length
@@ -1096,7 +1129,7 @@ export class ProductsService {
           },
         },
       },
-    }), () => this.countWithShortCache(JSON.stringify(where), () => this.prisma.productBoardStats.count({ where })));
+    }), () => this.countWithShortCache(JSON.stringify(where), () => this.countListTotal(where, visibilityWhere)));
     const hasNextPage = fetchedItems.length > pageSize;
     const items = fetchedItems.slice(0, pageSize);
     const nextCursor = hasNextPage && items.length
@@ -1164,12 +1197,11 @@ export class ProductsService {
   }
 
   async periods(boardType: "NEW_PRODUCT_TRAFFIC" | "TRANSACTION_GROWTH" = "NEW_PRODUCT_TRAFFIC") {
-    const rows = await this.prisma.productHistory.findMany({
-      where: { boardType },
-      distinct: ["weekStart"],
-      orderBy: { weekStart: "desc" },
-      select: { weekStart: true },
-    });
+    const rows = await this.prisma.$queryRaw<Array<{ weekStart: Date }>>(Prisma.sql`
+      SELECT DISTINCT "周开始日期" AS "weekStart" FROM "商品上榜历史表"
+      WHERE "榜单类型" = CAST(${boardType} AS "榜单类型")
+      ORDER BY "weekStart" DESC
+    `);
     return { periods: rows.map((row) => row.weekStart.toISOString().slice(0, 10)) };
   }
 
