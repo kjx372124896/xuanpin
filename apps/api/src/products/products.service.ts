@@ -5,6 +5,7 @@ import { PrismaService } from "../prisma/prisma.service";
 import { parseAiMetricsMarkdown } from "./ai-metrics-parser";
 import { aiMetricsStatusWhere, type AiMetricsStatus } from "./ai-metrics-status";
 import { calculateListingDate } from "./listing-date";
+import { getPerformanceConfig } from "../common/performance-config";
 
 type ProductBoardType = "NEW_PRODUCT_TRAFFIC" | "TRANSACTION_GROWTH";
 
@@ -151,8 +152,9 @@ export class ProductsService {
   private readonly countCache = new Map<string, { expiresAt: number; promise: Promise<number> }>();
   private readonly countCacheTtlMs = 15_000;
   private readonly maxCachedCounts = 256;
-  private readonly maxConcurrentListQueries = 2;
-  private readonly maxQueuedListQueries = 40;
+  private readonly performance = getPerformanceConfig();
+  private readonly maxConcurrentListQueries = this.performance.listQueryConcurrency;
+  private readonly maxQueuedListQueries = this.performance.listQueryMaxQueued;
   private activeListQueries = 0;
   private readonly listQueryWaiters: Array<() => void> = [];
 
@@ -257,6 +259,15 @@ export class ProductsService {
         console.warn(`[performance] ${label} duration_ms=${durationMs} queue_ms=${queueMs}`);
       }
     }
+  }
+
+  private async loadListAndCount<T>(loadItems: () => Promise<T>, loadCount: () => Promise<number>): Promise<[T, number]> {
+    if (this.performance.profile === "small-server") return [await loadItems(), await loadCount()];
+    // Wait for both queries even on failure before releasing the request's slot.
+    const [items, count] = await Promise.allSettled([loadItems(), loadCount()]);
+    if (items.status === "rejected") throw items.reason;
+    if (count.status === "rejected") throw count.reason;
+    return [items.value, count.value];
   }
 
   private countWithShortCache(key: string, load: () => Promise<number>): Promise<number> {
@@ -578,19 +589,17 @@ export class ProductsService {
       : undefined;
     const cursorWhere = cursorPayload ? this.productCursorWhere(cursorPayload, sortConfig) : undefined;
     const pageWhere: Prisma.ProductBoardStatsWhereInput = cursorWhere ? { AND: [where, cursorWhere] } : where;
-    const fetchedItems = await this.prisma.productBoardStats.findMany({
+    const [fetchedItems, total] = await this.loadListAndCount(() => this.prisma.productBoardStats.findMany({
       where: pageWhere,
       orderBy,
       take: pageSize + 1,
       include: { product: true },
-    });
+    }), () => this.countWithShortCache(JSON.stringify(where), () => this.prisma.productBoardStats.count({ where })));
     const hasNextPage = fetchedItems.length > pageSize;
     const items = fetchedItems.slice(0, pageSize);
     const nextCursor = hasNextPage && items.length
       ? this.createProductCursor(items[items.length - 1], sortConfig, boardType, filterHash)
       : null;
-    const total = await this.countWithShortCache(JSON.stringify(where), () => this.prisma.productBoardStats.count({ where }));
-
     const productIds = items.map((item) => item.productId);
     const [historyRows, favoriteRows] = await Promise.all([
       this.findRecentTrendHistory(productIds, boardType),
@@ -1072,7 +1081,7 @@ export class ProductsService {
       : undefined;
     const cursorWhere = cursorPayload ? this.productCursorWhere(cursorPayload, sortConfig) : undefined;
     const pageWhere: Prisma.ProductBoardStatsWhereInput = cursorWhere ? { AND: [where, cursorWhere] } : where;
-    const fetchedItems = await this.prisma.productBoardStats.findMany({
+    const [fetchedItems, total] = await this.loadListAndCount(() => this.prisma.productBoardStats.findMany({
       where: pageWhere,
       orderBy: this.productSortOrderBy(sortConfig),
       take: pageSize + 1,
@@ -1087,13 +1096,12 @@ export class ProductsService {
           },
         },
       },
-    });
+    }), () => this.countWithShortCache(JSON.stringify(where), () => this.prisma.productBoardStats.count({ where })));
     const hasNextPage = fetchedItems.length > pageSize;
     const items = fetchedItems.slice(0, pageSize);
     const nextCursor = hasNextPage && items.length
       ? this.createProductCursor(items[items.length - 1], sortConfig, boardType, filterHash)
       : null;
-    const total = await this.countWithShortCache(JSON.stringify(where), () => this.prisma.productBoardStats.count({ where }));
     const productIds = items.map((item) => item.productId);
     const [historyRows, adminFavorites] = await Promise.all([
       this.findRecentTrendHistory(productIds, boardType),

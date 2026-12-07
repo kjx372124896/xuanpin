@@ -497,31 +497,70 @@ test("商品列表的总数统计与列表查询串行执行，并在15秒内复
   assert.deepEqual(calls, ["findMany", "count", "findMany"]);
 });
 
-test("商品列表和团队收藏查询共用并发闸门，最多同时执行两条重查询", async () => {
-  let active = 0;
-  let maximumActive = 0;
-  const prisma = {
+test("商品列表和团队收藏查询按服务器档位共用并发闸门", async (t) => {
+  for (const [profile, expected] of [["small-server", 2], ["local-server", 8], ["local-server-high", 16]] as const) {
+    await t.test(profile, async () => {
+      const previous = process.env.PERFORMANCE_PROFILE;
+      process.env.PERFORMANCE_PROFILE = profile;
+      try {
+        let active = 0;
+        let maximumActive = 0;
+        const prisma = {
+          user: { findUnique: async () => ({ productFilterKeywords: [] }) },
+          productBoardStats: {
+            findMany: async () => {
+              active += 1;
+              maximumActive = Math.max(maximumActive, active);
+              await new Promise((resolve) => setTimeout(resolve, 20));
+              active -= 1;
+              return [];
+            },
+            count: async () => 0,
+          },
+          productHistory: { findMany: async () => [] },
+          productFavorite: { findMany: async () => [] },
+        };
+        const service = new ProductsService(prisma as never);
+
+        await Promise.all(Array.from({ length: 20 }, (_, index) => index % 2 === 0
+          ? service.list({ userId: `user-${index}` })
+          : service.teamFavorites({ adminUserId: `admin-${index}` })));
+
+        assert.equal(maximumActive, expected);
+      } finally {
+        if (previous === undefined) delete process.env.PERFORMANCE_PROFILE;
+        else process.env.PERFORMANCE_PROFILE = previous;
+      }
+    });
+  }
+});
+
+test("本地高并发档位并行查询商品分页和总数，并继续复用统计缓存", async () => {
+  const previous = process.env.PERFORMANCE_PROFILE;
+  process.env.PERFORMANCE_PROFILE = "local-server-high";
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const calls: string[] = [];
+  const service = new ProductsService({
     user: { findUnique: async () => ({ productFilterKeywords: [] }) },
     productBoardStats: {
-      findMany: async () => {
-        active += 1;
-        maximumActive = Math.max(maximumActive, active);
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        active -= 1;
-        return [];
-      },
-      count: async () => 0,
+      findMany: async () => { calls.push("list"); await pending; return []; },
+      count: async () => { calls.push("count"); return 12; },
     },
-    productHistory: { findMany: async () => [] },
-    productFavorite: { findMany: async () => [] },
-  };
-  const service = new ProductsService(prisma as never);
-
-  await Promise.all(Array.from({ length: 6 }, (_, index) => index % 2 === 0
-    ? service.list({ userId: `user-${index}` })
-    : service.teamFavorites({ adminUserId: `admin-${index}` })));
-
-  assert.equal(maximumActive, 2);
+  } as never);
+  try {
+    const first = service.list({ userId: "user-1" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, ["list", "count"]);
+    release();
+    assert.equal((await first).total, 12);
+    assert.equal((await service.list({ userId: "user-1" })).total, 12);
+    assert.deepEqual(calls, ["list", "count", "list"]);
+  } finally {
+    release();
+    if (previous === undefined) delete process.env.PERFORMANCE_PROFILE;
+    else process.env.PERFORMANCE_PROFILE = previous;
+  }
 });
 
 test("商品列表使用 Keyset 游标和商品ID稳定排序，相同支付买家数不会跨页重复", async () => {

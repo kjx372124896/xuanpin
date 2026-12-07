@@ -342,15 +342,24 @@ test("筛选选项请求并发合并，并在短缓存有效期内复用结果",
   assert.equal(aggregateCalls, 1);
 });
 
-test("搜索趋势重查询最多并发执行两条，超出请求排队", async () => {
-  const { prisma, calls } = createPrisma({ queryRows: [emptyPageRow()], queryDelayMs: 15 });
-  const service = new SearchTrendsService(prisma as never);
-
-  await Promise.all(Array.from({ length: 6 }, () => service.list(filters)));
-
-  assert.equal(calls.rawQueries.length, 6);
-  assert.equal(calls.maxActiveRawQueries, 2);
-  assert.equal(calls.activeRawQueries, 0);
+test("搜索趋势重查询按服务器档位限制并发，超出请求排队", async (t) => {
+  for (const [profile, expected] of [["small-server", 2], ["local-server", 4], ["local-server-high", 8]] as const) {
+    await t.test(profile, async () => {
+      const previous = process.env.PERFORMANCE_PROFILE;
+      process.env.PERFORMANCE_PROFILE = profile;
+      try {
+        const { prisma, calls } = createPrisma({ queryRows: [emptyPageRow()], queryDelayMs: 15 });
+        const service = new SearchTrendsService(prisma as never);
+        await Promise.all(Array.from({ length: 12 }, () => service.list(filters)));
+        assert.equal(calls.rawQueries.length, 12);
+        assert.equal(calls.maxActiveRawQueries, expected);
+        assert.equal(calls.activeRawQueries, 0);
+      } finally {
+        if (previous === undefined) delete process.env.PERFORMANCE_PROFILE;
+        else process.env.PERFORMANCE_PROFILE = previous;
+      }
+    });
+  }
 });
 
 

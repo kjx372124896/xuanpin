@@ -8,9 +8,11 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { getProjectRoot } from "./common/paths";
 import { AppModule } from "./app.module";
+import { getPerformanceConfig } from "./common/performance-config";
 
 async function bootstrap() {
   config({ path: path.join(getProjectRoot(), ".env") });
+  const performance = getPerformanceConfig();
   const app = await NestFactory.create(AppModule);
   app.setGlobalPrefix("api");
   app.use(cookieParser());
@@ -56,6 +58,7 @@ async function bootstrap() {
   const host = process.env.HOST ?? (process.env.NODE_ENV === "production" ? "127.0.0.1" : "0.0.0.0");
   await app.listen(port, host);
   console.log(`Selection API listening on http://127.0.0.1:${port}/api`);
+  console.log(`[performance] profile=${performance.profile} list_concurrency=${performance.listQueryConcurrency} excel_workers=${performance.excelWorkerConcurrency} excel_worker_memory_mb=${performance.excelWorkerMemoryMb}`);
 }
 
 void bootstrap();

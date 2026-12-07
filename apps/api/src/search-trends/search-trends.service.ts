@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableE
 import { Prisma } from "@prisma/client";
 import { parseSearchTrendMetricFilters, type SearchTrendMetricFilters } from "./search-trend-filters";
 import { PrismaService } from "../prisma/prisma.service";
+import { getPerformanceConfig } from "../common/performance-config";
 import { buildSearchTrendComparisonPeriods, calculateSearchTrendGrowthRate, shiftUtcMonthsClamped, type SearchTrendComparisonMode } from "./search-trends.helpers";
 
 type SearchTrendFilters = {
@@ -176,8 +177,9 @@ export class SearchTrendsService {
   private readonly optionsCacheTtlMs = 5_000;
   private optionsCache: { expiresAt: number; value: SearchTrendOptionsResult } | null = null;
   private optionsInFlight: Promise<SearchTrendOptionsResult> | null = null;
-  private readonly maxConcurrentListQueries = 2;
-  private readonly maxQueuedListQueries = 40;
+  private readonly performance = getPerformanceConfig();
+  private readonly maxConcurrentListQueries = this.performance.searchQueryConcurrency;
+  private readonly maxQueuedListQueries = this.performance.listQueryMaxQueued;
   private readonly listQueryQueueTimeoutMs = 15_000;
   private activeListQueries = 0;
   private readonly listQueryWaiters: Array<() => void> = [];

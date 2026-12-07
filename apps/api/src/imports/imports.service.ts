@@ -12,6 +12,7 @@ import { calculateListingDate } from "../products/listing-date";
 import { upsertHistories } from "./history-upsert";
 import { productMetadataQuery } from "./product-metadata";
 import { BoundedWorkQueue } from "../common/bounded-work-queue";
+import { getPerformanceConfig } from "../common/performance-config";
 import { parseWorkbookFile } from "./workbook-worker";
 import { MAX_BATCH_ROWS } from "./workbook-limits";
 import { normalizeImportFilename } from "./import-filename";
@@ -108,7 +109,7 @@ export async function readProductPreviewRows(storagePath: string): Promise<Parse
 @Injectable()
 export class ImportsService implements OnModuleInit, OnModuleDestroy {
   private processing = new Set<string>();
-  private readonly previewQueue = new BoundedWorkQueue(10);
+  private readonly previewQueue = new BoundedWorkQueue(10, getPerformanceConfig().importPreviewConcurrency);
   private draining = false;
   private stopped = false;
   private timer?: NodeJS.Timeout;

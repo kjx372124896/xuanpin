@@ -103,6 +103,9 @@ function validateEnvironment() {
   }
 
   const values = loadDeploymentEnvironment(envPath);
+  if (values.PERFORMANCE_PROFILE?.trim() && !["small-server", "local-server", "local-server-high"].includes(values.PERFORMANCE_PROFILE.trim())) {
+    fail("PERFORMANCE_PROFILE 只能是 small-server、local-server 或 local-server-high。");
+  }
   const required = ["WEB_ORIGIN", "ADMIN_PASSWORD", "DMP_CREDENTIAL_ENCRYPTION_KEY"];
   const missing = required.filter((key) => !values[key]?.trim());
   if (missing.length) fail(`.env 缺少必填配置：${missing.join(", ")}`);
@@ -275,7 +278,8 @@ function provisionPostgres(values, envPath, databasePasswordProvided) {
   applicationUrl.pathname = `/${databaseName}`;
   applicationUrl.searchParams.set("schema", "public");
   applicationUrl.searchParams.set("sslmode", values.POSTGRES_SSLMODE);
-  applicationUrl.searchParams.set("connection_limit", values.POSTGRES_CONNECTION_LIMIT?.trim() || "5");
+  const profileConnectionLimit = { "small-server": "5", "local-server": "20", "local-server-high": "48" }[values.PERFORMANCE_PROFILE?.trim() || "small-server"];
+  applicationUrl.searchParams.set("connection_limit", values.POSTGRES_CONNECTION_LIMIT?.trim() || profileConnectionLimit);
   applicationUrl.searchParams.set("pool_timeout", values.POSTGRES_POOL_TIMEOUT?.trim() || "10");
   values.DATABASE_URL = applicationUrl.toString();
 
