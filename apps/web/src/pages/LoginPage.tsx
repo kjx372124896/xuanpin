@@ -42,7 +42,7 @@ export function LoginPage() {
             <Form.Item label="登录密码" name="password" rules={[{ required: true, message: "请输入登录密码" }]}><Input.Password prefix={<LockOutlined />} placeholder="请输入密码" autoComplete="current-password" /></Form.Item>
             <Button type="primary" htmlType="submit" block loading={busy} className="login-submit">登录工作台</Button>
           </Form>
-          <div className="login-device-hint">首次登录会自动绑定当前浏览器；更换电脑或浏览器后，需要管理员审批才能重新登录。</div>
+          <div className="login-device-hint">员工和普通管理员首次登录会自动绑定当前浏览器，更换电脑或浏览器需审批；超级管理员可在任意设备登录。</div>
           <div className="login-card-foot">账号由系统管理员创建，如无法登录请联系管理员。</div>
         </Card>
       </div>

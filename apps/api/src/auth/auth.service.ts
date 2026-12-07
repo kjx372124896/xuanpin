@@ -32,8 +32,9 @@ export class AuthService {
       const normalizedDeviceToken = /^[a-f0-9]{64}$/i.test(deviceToken ?? "")
         ? deviceToken as string
         : randomBytes(32).toString("hex");
-      const deviceTokenHash = hashDeviceToken(normalizedDeviceToken);
-      const deviceResult = await this.deviceBindingService.authorizeLogin(user.id, {
+      // 超级管理员可跨设备登录，避免被设备审批流程锁在系统外。
+      const deviceTokenHash = user.role === "SUPER_ADMIN" ? null : hashDeviceToken(normalizedDeviceToken);
+      const deviceResult = deviceTokenHash === null ? { allowed: true as const } : await this.deviceBindingService.authorizeLogin(user.id, {
         tokenHash: deviceTokenHash,
         info: deviceInfo,
         ip: ip ?? null,
