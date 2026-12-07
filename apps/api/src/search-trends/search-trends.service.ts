@@ -96,6 +96,15 @@ type SearchTrendOptionsResult = {
   latestDate: string | null;
 };
 
+type SearchTrendOptionRow = {
+  categoryName: string;
+  categoryLevel1: string;
+  categoryLevel2: string;
+  categoryLevel3: string;
+  searchTermType: string;
+  boardType: string;
+};
+
 function parseDate(value: string | undefined, label: string): Date | null {
   if (!value) return null;
   const match = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -231,23 +240,25 @@ export class SearchTrendsService {
     if (this.optionsInFlight) return this.optionsInFlight;
 
     const request = (async (): Promise<SearchTrendOptionsResult> => {
-      const [categories, termTypes, boardTypes, latest] = await Promise.all([
-        this.prisma.searchTermHistory.findMany({
-          distinct: ["categoryName", "categoryLevel1", "categoryLevel2", "categoryLevel3"],
-          select: { categoryName: true, categoryLevel1: true, categoryLevel2: true, categoryLevel3: true },
-          orderBy: [{ categoryLevel1: "asc" }, { categoryLevel2: "asc" }, { categoryLevel3: "asc" }, { categoryName: "asc" }],
-        }),
-        this.prisma.searchTermHistory.findMany({ distinct: ["searchTermType"], select: { searchTermType: true }, orderBy: { searchTermType: "asc" } }),
-        this.prisma.searchTermHistory.findMany({ distinct: ["boardType"], select: { boardType: true }, orderBy: { boardType: "asc" } }),
+      const [rows, latest] = await Promise.all([
+        // Prisma 6 findMany({ distinct }) deduplicates after reading history rows.
+        // Keep deduplication in PostgreSQL so only option combinations cross the connection.
+        this.prisma.$queryRaw<SearchTrendOptionRow[]>(Prisma.sql`
+          SELECT DISTINCT "类目" AS "categoryName", "一级类目" AS "categoryLevel1",
+                 "二级类目" AS "categoryLevel2", "三级类目" AS "categoryLevel3",
+                 "搜索词类型" AS "searchTermType", "搜索榜单类型" AS "boardType"
+          FROM "搜索词日历史表"
+          ORDER BY "categoryLevel1", "categoryLevel2", "categoryLevel3", "categoryName", "searchTermType", "boardType"
+        `),
         this.prisma.searchTermHistory.aggregate({ _max: { searchDate: true } }),
       ]);
       const value = {
-        categories: categories.map((item) => item.categoryName),
-        categoryLevels: [...new Map(categories.map(({ categoryLevel1, categoryLevel2, categoryLevel3 }) => [
+        categories: [...new Set(rows.map((item) => item.categoryName))],
+        categoryLevels: [...new Map(rows.map(({ categoryLevel1, categoryLevel2, categoryLevel3 }) => [
           JSON.stringify([categoryLevel1, categoryLevel2, categoryLevel3]), { categoryLevel1, categoryLevel2, categoryLevel3 },
         ])).values()],
-        searchTermTypes: termTypes.map((item) => item.searchTermType),
-        boardTypes: boardTypes.map((item) => item.boardType),
+        searchTermTypes: [...new Set(rows.map((item) => item.searchTermType))].sort(),
+        boardTypes: [...new Set(rows.map((item) => item.boardType))].sort(),
         latestDate: latest._max.searchDate ? dateKey(latest._max.searchDate) : null,
       };
       this.optionsCache = { expiresAt: Date.now() + this.optionsCacheTtlMs, value };
@@ -259,6 +270,14 @@ export class SearchTrendsService {
     } finally {
       if (this.optionsInFlight === request) this.optionsInFlight = null;
     }
+  }
+
+  async defaults() {
+    const latest = await this.prisma.searchTermHistory.aggregate({ _max: { searchDate: true } });
+    const endDate = latest._max.searchDate ?? new Date();
+    const startDate = new Date(endDate);
+    startDate.setUTCDate(startDate.getUTCDate() - 29);
+    return { startDate: dateKey(startDate), endDate: dateKey(endDate) };
   }
 
   async favorite(userId: string, body: unknown) {
@@ -333,17 +352,11 @@ export class SearchTrendsService {
     if (boardTypes.length) commonConditions.push(Prisma.sql`"搜索榜单类型" IN (${Prisma.join(boardTypes)})`);
     if (keyword) commonConditions.push(Prisma.sql`"搜索词" ILIKE ${"%" + keyword + "%"}`);
 
-    const conditions: Prisma.Sql[] = [
-      Prisma.sql`"统计日期" >= ${startDate}::date`,
-      Prisma.sql`"统计日期" <= ${endDate}::date`,
-      ...commonConditions,
-    ];
     const periodConditions: Prisma.Sql[] = [
       Prisma.sql`(("统计日期" >= ${periods.previousStartDate}::date AND "统计日期" <= ${periods.previousEndDate}::date) OR ("统计日期" >= ${periods.currentStartDate}::date AND "统计日期" <= ${periods.currentEndDate}::date))`,
       ...commonConditions,
     ];
 
-    const whereSql = Prisma.join(conditions, " AND ");
     const periodWhereSql = Prisma.join(periodConditions, " AND ");
     const memberKeyword = viewer.memberKeyword?.trim();
     const memberWhere: Prisma.UserWhereInput = {
@@ -386,31 +399,11 @@ export class SearchTrendsService {
     const orderBySql = Prisma.sql`${primaryOrderSql}, "类目" ASC, "搜索词类型" ASC, "搜索榜单类型" ASC, "统计维度" ASC`;
 
     const cte = Prisma.sql`
-      WITH filtered AS (
-        SELECT "搜索词", "类目", "分类名称", "搜索词类型", "搜索榜单类型", "统计维度",
-               "一级类目", "二级类目", "三级类目",
-               "统计日期", "排名", "搜索人数原值", "搜索人数下限", "搜索人数上限", "搜索人数中值",
-               "导出时间", "导入时间"
-        FROM "搜索词日历史表"
-        WHERE ${whereSql}
-      ),
-      latest AS (
-        SELECT DISTINCT ON ("搜索词", "类目", "搜索词类型", "搜索榜单类型", "统计维度")
-               "搜索词", "类目", "分类名称", "搜索词类型", "搜索榜单类型", "统计维度",
-               "一级类目", "二级类目", "三级类目",
-               "统计日期" AS "最新日期", "排名", "搜索人数原值", "搜索人数下限", "搜索人数上限", "搜索人数中值"
-        FROM filtered
-        ORDER BY "搜索词", "类目", "搜索词类型", "搜索榜单类型", "统计维度",
-                 "统计日期" DESC, "导出时间" DESC NULLS LAST, "导入时间" DESC
-      ),
-      counts AS (
-        SELECT "搜索词", "类目", "搜索词类型", "搜索榜单类型", "统计维度", COUNT(*)::int AS "有数据天数"
-        FROM filtered
-        GROUP BY "搜索词", "类目", "搜索词类型", "搜索榜单类型", "统计维度"
-      ),
-      period_averages AS (
+      WITH period_averages AS (
         SELECT
           "搜索词", "类目", "搜索词类型", "搜索榜单类型", "统计维度",
+          MAX("统计日期") FILTER (WHERE "统计日期" >= ${periods.currentStartDate}::date AND "统计日期" <= ${periods.currentEndDate}::date) AS "最新日期",
+          COUNT(*) FILTER (WHERE "统计日期" >= ${periods.currentStartDate}::date AND "统计日期" <= ${periods.currentEndDate}::date)::int AS "有数据天数",
           AVG("搜索人数中值") FILTER (WHERE "统计日期" >= ${periods.previousStartDate}::date AND "统计日期" <= ${periods.previousEndDate}::date) AS "previousDailyAverage",
           COUNT("搜索人数中值") FILTER (WHERE "统计日期" >= ${periods.previousStartDate}::date AND "统计日期" <= ${periods.previousEndDate}::date)::int AS "previousDaysWithData",
           AVG("搜索人数中值") FILTER (WHERE "统计日期" >= ${periods.currentStartDate}::date AND "统计日期" <= ${periods.currentEndDate}::date) AS "currentDailyAverage",
@@ -429,13 +422,23 @@ export class SearchTrendsService {
         FROM period_averages
       ),
       selected AS MATERIALIZED (
-        SELECT latest.*, counts."有数据天数",
+        SELECT latest."搜索词", latest."类目", latest."分类名称", latest."搜索词类型", latest."搜索榜单类型", latest."统计维度",
+               latest."一级类目", latest."二级类目", latest."三级类目",
+               latest."统计日期" AS "最新日期", latest."排名", latest."搜索人数原值", latest."搜索人数下限", latest."搜索人数上限", latest."搜索人数中值",
+               metrics."有数据天数",
                metrics."previousDailyAverage", metrics."currentDailyAverage",
                metrics."previousDaysWithData", metrics."currentDaysWithData",
                metrics."growthRate"
-        FROM latest
-        JOIN counts USING ("搜索词", "类目", "搜索词类型", "搜索榜单类型", "统计维度")
-        LEFT JOIN period_metrics metrics USING ("搜索词", "类目", "搜索词类型", "搜索榜单类型", "统计维度")
+        FROM period_metrics metrics
+        JOIN LATERAL (
+          -- One row per identity/date is enforced by 搜索词日历史_业务唯一键.
+          -- Fetch latest metadata by that index instead of sorting every daily row.
+          SELECT history.* FROM "搜索词日历史表" history
+          WHERE history."搜索词" = metrics."搜索词" AND history."类目" = metrics."类目"
+            AND history."搜索词类型" = metrics."搜索词类型" AND history."搜索榜单类型" = metrics."搜索榜单类型"
+            AND history."统计维度" = metrics."统计维度" AND history."统计日期" = metrics."最新日期"
+          LIMIT 1
+        ) latest ON TRUE
         ${selectedFilterSql}
       )
     `;
@@ -445,7 +448,7 @@ export class SearchTrendsService {
     const offset = (page - 1) * pageSize;
 
     // COUNT 与分页从同一份物化结果读取，避免分别执行两遍完整聚合 CTE。
-    const resultRows = await this.prisma.$queryRaw<SearchGroupQueryRow[]>(Prisma.sql`
+    const resultRows = await this.queryGroups(Prisma.sql`
       ${cte}
       , totals AS (
         SELECT COUNT(*)::bigint AS total FROM selected
@@ -626,5 +629,15 @@ export class SearchTrendsService {
     });
 
     return { items, page, pageSize, total, totalPages: Math.ceil(total / pageSize), startDate: dateKey(startDate), endDate: dateKey(endDate), comparison };
+  }
+
+  private queryGroups(query: Prisma.Sql): Promise<SearchGroupQueryRow[]> {
+    if (this.performance.searchQueryWorkMemMb === 4) return this.prisma.$queryRaw<SearchGroupQueryRow[]>(query);
+    return this.prisma.$transaction(async (tx) => {
+      // The value is a validated integer. SET LOCAL applies only to this read transaction,
+      // so pooled connections and other requests retain their existing memory settings.
+      await tx.$executeRawUnsafe(`SET LOCAL work_mem = '${this.performance.searchQueryWorkMemMb}MB'`);
+      return tx.$queryRaw<SearchGroupQueryRow[]>(query);
+    }, { maxWait: 10_000, timeout: 60_000 });
   }
 }

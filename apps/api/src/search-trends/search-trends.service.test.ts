@@ -25,8 +25,13 @@ function createPrisma(options: {
     activeRawQueries: 0,
     maxActiveRawQueries: 0,
     favoriteQueries: [] as any[],
+    workMemSettings: [] as string[],
   };
   const prisma = {
+    $transaction: async (work: (tx: unknown) => Promise<unknown>) => work({
+      $executeRawUnsafe: async (sql: string) => { calls.workMemSettings.push(sql); return 0; },
+      $queryRaw: (query: RawQuery) => prisma.$queryRaw(query),
+    }),
     searchTermFavorite: {
       findMany: async (query: any) => {
         calls.favoriteQueries.push(query);
@@ -309,18 +314,35 @@ test("缺少日期时仍按数据库最新日期生成默认30天范围", async 
   assert.equal(result.endDate, "2026-10-31");
 });
 
-test("筛选选项请求并发合并，并在短缓存有效期内复用结果", async () => {
-  let optionFindManyCalls = 0;
+test("默认日期接口不等待完整筛选选项，日期与无日期列表一致", async () => {
+  const { prisma, calls } = createPrisma({ latestDate: new Date("2026-10-31T00:00:00.000Z") });
+  let releaseOptions!: () => void;
+  const pendingOptions = new Promise<unknown[]>((resolve) => { releaseOptions = () => resolve([]); });
+  const service = new SearchTrendsService({ ...prisma, $queryRaw: () => pendingOptions } as never);
+  const loadingOptions = service.options();
+  try {
+    const controller = new SearchTrendsController(service);
+    assert.deepEqual(await controller.defaults(), { startDate: "2026-10-02", endDate: "2026-10-31" });
+    assert.equal(calls.trendFindMany, 0);
+  } finally {
+    releaseOptions();
+    await loadingOptions;
+  }
+});
+
+test("筛选选项在数据库去重，并发合并且复用短缓存", async () => {
+  let optionQueries = 0;
   let aggregateCalls = 0;
   const prisma = {
+    $queryRaw: async (query: RawQuery) => {
+      optionQueries += 1;
+      assert.match(query.sql, /SELECT DISTINCT/);
+      return ["核心词", "搜索词"].map((searchTermType) => ({
+        categoryName: "厨房用品", categoryLevel1: "厨房用品", categoryLevel2: "无二级类目", categoryLevel3: "无三级类目",
+        searchTermType, boardType: "NEW_PRODUCT_TRAFFIC",
+      }));
+    },
     searchTermHistory: {
-      findMany: async (args: { distinct?: string[] }) => {
-        optionFindManyCalls += 1;
-        const field = args.distinct?.[0];
-        if (field === "categoryName") return [{ categoryName: "厨房用品", categoryLevel1: "厨房用品", categoryLevel2: "无二级类目", categoryLevel3: "无三级类目" }];
-        if (field === "searchTermType") return [{ searchTermType: "核心词" }];
-        return [{ boardType: "NEW_PRODUCT_TRAFFIC" }];
-      },
       aggregate: async () => {
         aggregateCalls += 1;
         return { _max: { searchDate: new Date("2026-10-31T00:00:00.000Z") } };
@@ -335,10 +357,10 @@ test("筛选选项请求并发合并，并在短缓存有效期内复用结果",
   assert.deepEqual(second, third);
   assert.deepEqual(first.categories, ["厨房用品"]);
   assert.deepEqual(first.categoryLevels, [{ categoryLevel1: "厨房用品", categoryLevel2: "无二级类目", categoryLevel3: "无三级类目" }]);
-  assert.deepEqual(first.searchTermTypes, ["核心词"]);
+  assert.deepEqual(first.searchTermTypes, ["搜索词", "核心词"]);
   assert.deepEqual(first.boardTypes, ["NEW_PRODUCT_TRAFFIC"]);
   assert.equal(first.latestDate, "2026-10-31");
-  assert.equal(optionFindManyCalls, 3);
+  assert.equal(optionQueries, 1);
   assert.equal(aggregateCalls, 1);
 });
 
@@ -354,6 +376,8 @@ test("搜索趋势重查询按服务器档位限制并发，超出请求排队",
         assert.equal(calls.rawQueries.length, 12);
         assert.equal(calls.maxActiveRawQueries, expected);
         assert.equal(calls.activeRawQueries, 0);
+        assert.equal(calls.workMemSettings.length, profile === "small-server" ? 0 : 12);
+        if (profile === "local-server-high") assert.equal(calls.workMemSettings[0], "SET LOCAL work_mem = '64MB'");
       } finally {
         if (previous === undefined) delete process.env.PERFORMANCE_PROFILE;
         else process.env.PERFORMANCE_PROFILE = previous;

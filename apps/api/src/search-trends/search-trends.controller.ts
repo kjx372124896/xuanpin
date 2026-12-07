@@ -12,6 +12,11 @@ export class SearchTrendsController {
     return this.searchTrendsService.options();
   }
 
+  @Get("defaults")
+  defaults() {
+    return this.searchTrendsService.defaults();
+  }
+
   @Get()
   list(@Query() query: Record<string, string | string[] | undefined>, @Req() request: AuthenticatedRequest) {
     return this.searchTrendsService.list(query, { userId: request.user.id });

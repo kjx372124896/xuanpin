@@ -22,6 +22,7 @@ export function getPerformanceConfig(env: Environment = process.env) {
     profile,
     listQueryConcurrency: integer(env, "LIST_QUERY_CONCURRENCY", high ? 16 : local ? 8 : 2, 64),
     searchQueryConcurrency: integer(env, "SEARCH_QUERY_CONCURRENCY", high ? 8 : local ? 4 : 2, 32),
+    searchQueryWorkMemMb: integer(env, "SEARCH_QUERY_WORK_MEM_MB", high ? 64 : local ? 32 : 4, 256),
     listQueryMaxQueued: integer(env, "LIST_QUERY_MAX_QUEUED", high ? 120 : local ? 80 : 40, 1000),
     postgresConnectionLimit: integer(env, "POSTGRES_CONNECTION_LIMIT", high ? 48 : local ? 20 : 5, 100),
     postgresPoolTimeout: integer(env, "POSTGRES_POOL_TIMEOUT", 10, 300),

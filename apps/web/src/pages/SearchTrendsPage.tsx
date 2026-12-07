@@ -271,7 +271,12 @@ export function SearchTrendsPage() {
 
   const optionsQuery = useQuery({
     queryKey: ["searchTrendOptions"],
-    queryFn: async () => (await api.get<SearchTrendOptions>("/search-trends/options")).data,
+    queryFn: async ({ signal }) => (await api.get<SearchTrendOptions>("/search-trends/options", { signal })).data,
+  });
+  // First-page dates must not wait for the full category/type options scan.
+  const defaultsQuery = useQuery({
+    queryKey: ["searchTrendDefaults"],
+    queryFn: async ({ signal }) => (await api.get<{ startDate: string; endDate: string }>("/search-trends/defaults", { signal })).data,
   });
   const categoryOptions = useMemo(() => {
     const levels = optionsQuery.data?.categoryLevels ?? [];
@@ -285,19 +290,15 @@ export function SearchTrendsPage() {
   }, [optionsQuery.data?.categoryLevels, draft.categoryLevel1, draft.categoryLevel2]);
 
   useEffect(() => {
-    if (optionsQuery.isLoading || initialized) return;
-    const latestDate = optionsQuery.data?.latestDate;
+    if (defaultsQuery.isLoading || initialized) return;
     const defaults: SearchFilters = {
-      ...(latestDate ? {
-        startDate: dayjs(latestDate).subtract(29, "day").format("YYYY-MM-DD"),
-        endDate: latestDate,
-      } : {}),
+      ...defaultsQuery.data,
       comparisonMode: "previousMonth" as const,
     };
     setDraft(defaults);
     setFilters(defaults);
     setInitialized(true);
-  }, [optionsQuery.data?.latestDate, optionsQuery.isLoading, initialized]);
+  }, [defaultsQuery.data, defaultsQuery.isLoading, initialized]);
 
   const trendsQuery = useQuery({
     queryKey: ["searchTrends", user?.id, showTeamFavorites, filters, metricFilters, page, pageSize, sort],
@@ -326,7 +327,7 @@ export function SearchTrendsPage() {
       } else if (filters.favoritesOnly) params.favoritesOnly = "true";
       return (await api.get<SearchTrendResult>(showTeamFavorites ? "/search-trends/team-favorites" : "/search-trends", { params, signal })).data;
     },
-    // 等待筛选选项返回并写入默认日期后再查询，避免先发无日期请求、随后又发默认日期请求。
+    // Only the lightweight default-date request gates the list; filter options load independently.
     enabled: initialized,
   });
 
@@ -522,10 +523,8 @@ export function SearchTrendsPage() {
   }
 
   function resetFilters() {
-    const latestDate = optionsQuery.data?.latestDate;
-    const defaults = latestDate ? {
-      startDate: dayjs(latestDate).subtract(29, "day").format("YYYY-MM-DD"),
-      endDate: latestDate,
+    const defaults = defaultsQuery.data ? {
+      ...defaultsQuery.data,
       comparisonMode: "previousMonth" as const,
     } : {};
     setDraft(defaults);
