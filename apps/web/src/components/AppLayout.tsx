@@ -1,5 +1,5 @@
 import { Button, Layout, Menu } from "antd";
-import { AppstoreOutlined, DatabaseOutlined, ImportOutlined, KeyOutlined, LineChartOutlined, LogoutOutlined, SettingOutlined, ShopOutlined, VideoCameraOutlined } from "@ant-design/icons";
+import { AppstoreOutlined, DatabaseOutlined, ImportOutlined, KeyOutlined, LineChartOutlined, LogoutOutlined, SearchOutlined, SettingOutlined, ShopOutlined, VideoCameraOutlined } from "@ant-design/icons";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 
@@ -13,9 +13,10 @@ export function AppLayout() {
   const isAdmin = user?.role === "ADMIN" || user?.role === "SUPER_ADMIN";
   const selectedKey = location.pathname.startsWith("/products/") ? "/" : location.pathname.startsWith("/douyin-selection") ? "/douyin-selection" : location.pathname;
   const isProductList = location.pathname === "/";
-  const isCompactDataPage = isProductList || location.pathname === "/search-trends" || location.pathname === "/douyin-selection";
+  const isCompactDataPage = isProductList || location.pathname === "/competitors" || location.pathname === "/search-trends" || location.pathname === "/douyin-selection";
   const items = [
     { key: "/", icon: <ShopOutlined />, label: "商品选品" },
+    { key: "/competitors", icon: <SearchOutlined />, label: "竞品查询" },
     { key: "/douyin-selection", icon: <VideoCameraOutlined />, label: "抖音选品" },
     { key: "/search-trends", icon: <LineChartOutlined />, label: "搜索趋势" },
     { key: "/categories", icon: <AppstoreOutlined />, label: "类目管理" },

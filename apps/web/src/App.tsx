@@ -13,6 +13,7 @@ const DmpAuthPage = lazy(() => import("./pages/DmpAuthPage").then((module) => ({
 const CategoriesPage = lazy(() => import("./pages/CategoriesPage").then((module) => ({ default: module.CategoriesPage })));
 const SearchTrendsPage = lazy(() => import("./pages/SearchTrendsPage").then((module) => ({ default: module.SearchTrendsPage })));
 const DouyinProductsPage = lazy(() => import("./pages/DouyinProductsPage").then((module) => ({ default: module.DouyinProductsPage })));
+const CompetitorsPage = lazy(() => import("./pages/CompetitorsPage").then((module) => ({ default: module.CompetitorsPage })));
 
 function RequireAuth() {
   const { user, loading } = useAuth();
@@ -41,6 +42,7 @@ export function App() {
       <Route element={<RequireAuth />}>
         <Route element={<AppLayout />}>
           <Route index element={<ProductsPage />} />
+          <Route path="competitors" element={<Suspense fallback={<div className="loading-screen"><Spin /></div>}><CompetitorsPage /></Suspense>} />
           <Route path="search-trends" element={<Suspense fallback={<div className="loading-screen"><Spin /></div>}><SearchTrendsPage /></Suspense>} />
           <Route path="douyin-selection" element={<Suspense fallback={<div className="loading-screen"><Spin /></div>}><DouyinProductsPage /></Suspense>} />
           <Route path="categories" element={<Suspense fallback={<div className="loading-screen"><Spin /></div>}><CategoriesPage /></Suspense>} />

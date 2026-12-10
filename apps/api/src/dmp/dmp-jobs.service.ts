@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException, OnModuleDestroy, On
 import { randomUUID } from "node:crypto";
 import { PrismaService } from "../prisma/prisma.service";
 import { ProductsService } from "../products/products.service";
+import { CompetitorsService } from "../competitors/competitors.service";
 import { DmpAiService } from "./dmp-ai.service";
 import { DmpAuthService } from "./dmp-auth.service";
 
@@ -10,6 +11,7 @@ const RECOVERY_INTERVAL_MS = 30_000;
 const MAX_AUTOMATIC_RECOVERIES = 30;
 const MAX_PRODUCTS_PER_TASK = 2_000;
 const TERMINAL_BATCH_STATUSES = ["COMPLETED", "PARTIAL", "FAILED", "NEEDS_REVIEW"];
+type CollectionTarget = "PRODUCT" | "COMPETITOR";
 
 @Injectable()
 export class DmpJobsService implements OnModuleInit, OnModuleDestroy {
@@ -22,6 +24,7 @@ export class DmpJobsService implements OnModuleInit, OnModuleDestroy {
     private readonly auth: DmpAuthService,
     private readonly ai: DmpAiService,
     private readonly products: ProductsService,
+    private readonly competitors: CompetitorsService,
   ) {}
 
   async onModuleInit() {
@@ -34,7 +37,7 @@ export class DmpJobsService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearTimeout(this.timer);
   }
 
-  async createTask(adminId: string, input: unknown) {
+  async createTask(adminId: string, input: unknown, target: CollectionTarget = "PRODUCT") {
     if (!Array.isArray(input)) throw new BadRequestException("商品ID列表格式不正确。");
     const productIds = [...new Set(input.map((value) => String(value ?? "").trim()).filter(Boolean))];
     if (!productIds.length) throw new BadRequestException("请先勾选需要获取数据的商品。");
@@ -46,20 +49,20 @@ export class DmpJobsService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException("达摩盘授权尚未就绪，请管理员先在「达摩盘授权」页面完成登录和连接测试。");
     }
 
-    const existing = await this.prisma.product.findMany({
-      where: { productId: { in: productIds } },
-      select: { productId: true },
-    });
+    const existing = target === "COMPETITOR"
+      ? await this.prisma.competitorProduct.findMany({ where: { productId: { in: productIds } }, select: { productId: true } })
+      : await this.prisma.product.findMany({ where: { productId: { in: productIds } }, select: { productId: true } });
     const existingIds = new Set(existing.map((item) => item.productId));
     const missing = productIds.filter((id) => !existingIds.has(id));
-    if (missing.length) throw new BadRequestException(`有 ${missing.length} 个商品已不在商品库中，请刷新列表后重新选择。`);
+    if (missing.length) throw new BadRequestException(`有 ${missing.length} 个商品已不在${target === "COMPETITOR" ? "竞品列表" : "商品库"}中，请刷新列表后重新选择。`);
 
     const chunks: string[][] = [];
     for (let index = 0; index < productIds.length; index += BATCH_SIZE) chunks.push(productIds.slice(index, index + BATCH_SIZE));
     const task = await this.prisma.dmpCollectionTask.create({
       data: {
         createdById: adminId,
-        title: `商品数据获取 · ${productIds.length} 件`,
+        title: `${target === "COMPETITOR" ? "竞品查询" : "商品数据获取"} · ${productIds.length} 件`,
+        target,
         status: "QUEUED",
         productIdsJson: JSON.stringify(productIds),
         totalProducts: productIds.length,
@@ -79,8 +82,10 @@ export class DmpJobsService implements OnModuleInit, OnModuleDestroy {
     return this.getTask(task.id);
   }
 
-  async listTasks() {
+  async listTasks(target?: string) {
+    if (target && target !== "PRODUCT" && target !== "COMPETITOR") throw new BadRequestException("任务目标不正确。");
     const tasks = await this.prisma.dmpCollectionTask.findMany({
+      where: target ? { target } : undefined,
       orderBy: { createdAt: "desc" },
       take: 50,
       include: {
@@ -166,6 +171,7 @@ export class DmpJobsService implements OnModuleInit, OnModuleDestroy {
     return {
       id: task.id,
       title: task.title,
+      target: task.target,
       status: task.status,
       productIds: this.safeJsonArray(task.productIdsJson),
       totalProducts: task.totalProducts,
@@ -384,7 +390,9 @@ export class DmpJobsService implements OnModuleInit, OnModuleDestroy {
   private async importBatchResult(batch: any, markdown: string) {
     const productIds = this.safeJsonArray(batch.productIdsJson);
     try {
-      const result = await this.products.importAiMetrics(productIds, markdown);
+      const result = batch.task.target === "COMPETITOR"
+        ? await this.competitors.importAiMetrics(productIds, markdown)
+        : await this.products.importAiMetrics(productIds, markdown);
       const status = result.savedCount === productIds.length ? "COMPLETED" : "PARTIAL";
       const missingCount = productIds.length - result.savedCount;
       await this.prisma.dmpCollectionBatch.update({

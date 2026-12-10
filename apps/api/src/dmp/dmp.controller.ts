@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Headers, Param, Post, Put, Req } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Headers, Param, Post, Put, Query, Req } from "@nestjs/common";
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString, Matches, MaxLength, Min, MinLength } from "class-validator";
 import { Type } from "class-transformer";
 import type { AuthenticatedRequest } from "../auth/request-user";
@@ -22,6 +22,7 @@ class FetchDmpBatchDto {
 
 class CreateDmpCollectionTaskDto {
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(2000) @IsString({ each: true }) productIds!: string[];
+  @IsOptional() @IsIn(["PRODUCT", "COMPETITOR"]) target?: "PRODUCT" | "COMPETITOR";
 }
 
 class DmpExtensionPairingDto {
@@ -44,9 +45,9 @@ export class DmpController {
   @Post("credentials/test") test(@Req() request: AuthenticatedRequest) { return this.auth.test(request.user.id); }
   @Get("credits/balance") balance(@Req() request: AuthenticatedRequest) { return this.auth.getBalance(request.user.id); }
 
-  @Get("tasks") listTasks() { return this.jobs.listTasks(); }
+  @Get("tasks") listTasks(@Query("target") target?: string) { return this.jobs.listTasks(target); }
   @Post("tasks") createTask(@Req() request: AuthenticatedRequest, @Body() body: CreateDmpCollectionTaskDto) {
-    return this.jobs.createTask(request.user.id, body.productIds);
+    return this.jobs.createTask(request.user.id, body.productIds, body.target);
   }
   @Get("tasks/:taskId") getTask(@Param("taskId") taskId: string) { return this.jobs.getTask(taskId); }
   @Post("tasks/:taskId/batches/:batchNumber/recover") recoverTaskBatch(@Param("taskId") taskId: string, @Param("batchNumber") batchNumber: string) {

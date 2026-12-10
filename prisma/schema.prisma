@@ -123,6 +123,27 @@ model Product {
   @@map("商品主表")
 }
 
+model CompetitorProduct {
+  productId          String    @id @map("商品ID") @db.VarChar(80)
+  addedDate          String    @map("加入日期") @db.VarChar(10)
+  dataDate           String?   @map("数据日期") @db.VarChar(10)
+  aiPreviousSales    String?   @map("上期销售额") @db.Text
+  aiSales            String?   @map("销售额") @db.Text
+  aiClickRate        String?   @map("点击率") @db.Text
+  aiConversionRate   String?   @map("转化率") @db.Text
+  aiAddToCartRate    String?   @map("加购率") @db.Text
+  aiAddToCartCost    String?   @map("加购成本") @db.Text
+  aiRoi              String?   @map("投产比") @db.Text
+  aiUnitPrice        String?   @map("件单价") @db.Text
+  aiSpend            String?   @map("花费") @db.Text
+  aiCpc              String?   @map("CPC") @db.Text
+  createdAt          DateTime  @default(now()) @map("创建时间")
+  updatedAt          DateTime  @updatedAt @map("更新时间")
+
+  @@index([createdAt])
+  @@map("竞品查询表")
+}
+
 model ProductHistory {
   id              String      @id @default(cuid()) @map("历史记录ID") @db.VarChar(30)
   productId       String      @map("商品ID") @db.VarChar(80)
@@ -537,6 +558,7 @@ model DmpCollectionTask {
   id               String               @id @default(cuid()) @map("任务ID") @db.VarChar(30)
   createdById      String               @map("创建管理员ID") @db.VarChar(30)
   title            String               @map("任务名称") @db.VarChar(255)
+  target           String               @default("PRODUCT") @map("数据目标") @db.VarChar(20)
   status           String               @default("QUEUED") @map("任务状态") @db.VarChar(30)
   productIdsJson   String               @map("商品ID列表") @db.Text
   totalProducts    Int                  @default(0) @map("商品总数")

@@ -1,15 +1,16 @@
 {
   "name": "@selection/api",
-  "version": "0.6.11",
+  "version": "0.6.12",
   "private": true,
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only --exit-child src/main.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/main.js",
     "typecheck": "tsc -p tsconfig.build.json --noEmit",
+    "test:competitors": "tsx --test src/competitors/competitors.service.test.ts",
     "seed": "tsx src/seed.ts",
     "device:reset": "tsx src/reset-device-binding.ts",
-    "test": "tsx --test src/imports/metric-parser.test.ts src/imports/douyin-short-video-parser.test.ts src/douyin-products/douyin-products.integration.test.ts src/douyin-products/douyin-products.service.test.ts src/imports/import-filename.test.ts src/imports/product-import-dedup.test.ts src/imports/category-registry.test.ts src/imports/search-import-parser.test.ts src/search-trends/search-trends.helpers.test.ts src/search-trends/search-trends.service.test.ts src/products/ai-metrics-parser.test.ts src/products/ai-metrics-status.test.ts src/products/consecutive-week-filter.test.ts src/products/listing-date.test.ts src/products/products.service.test.ts src/dmp/dmp.helpers.test.ts src/auth/client-ip.test.ts src/auth/device-info.test.ts src/auth/auth.service.test.ts src/auth/auth.guard.test.ts src/categories/categories.service.test.ts src/auth/login-rate-limiter.test.ts src/common/bounded-work-queue.test.ts src/common/performance-config.test.ts src/imports/workbook-worker.test.ts src/imports/workbook-limits.test.ts src/dmp/dmp-ai.service.test.ts src/imports/imports.service.test.ts src/imports/imports.integration.test.ts"
+    "test": "tsx --test src/competitors/competitors.service.test.ts src/imports/metric-parser.test.ts src/imports/douyin-short-video-parser.test.ts src/douyin-products/douyin-products.integration.test.ts src/douyin-products/douyin-products.service.test.ts src/imports/import-filename.test.ts src/imports/product-import-dedup.test.ts src/imports/category-registry.test.ts src/imports/search-import-parser.test.ts src/search-trends/search-trends.helpers.test.ts src/search-trends/search-trends.service.test.ts src/products/ai-metrics-parser.test.ts src/products/ai-metrics-status.test.ts src/products/consecutive-week-filter.test.ts src/products/listing-date.test.ts src/products/products.service.test.ts src/dmp/dmp.helpers.test.ts src/auth/client-ip.test.ts src/auth/device-info.test.ts src/auth/auth.service.test.ts src/auth/auth.guard.test.ts src/categories/categories.service.test.ts src/auth/login-rate-limiter.test.ts src/common/bounded-work-queue.test.ts src/common/performance-config.test.ts src/imports/workbook-worker.test.ts src/imports/workbook-limits.test.ts src/dmp/dmp-ai.service.test.ts src/imports/imports.service.test.ts src/imports/imports.integration.test.ts"
   },
   "dependencies": {
     "@nestjs/common": "11.2.9",

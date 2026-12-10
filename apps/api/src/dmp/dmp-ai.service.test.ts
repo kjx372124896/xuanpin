@@ -54,7 +54,7 @@ test("完整结果复用缓存，后台部分完成批次允许重新查询而�
     dmpCollectionTask: { findUnique: async () => task, update: async () => ({}) },
     dmpAiRun: { findUnique: async () => ({ sessionId: "original-session", markdown: markdown(ids.slice(0, 1)) }) },
   };
-  const jobs = new DmpJobsService(prisma as never, {} as never, {} as never, { importAiMetrics: () => { throw new Error("Must read history first"); } } as never);
+  const jobs = new DmpJobsService(prisma as never, {} as never, {} as never, { importAiMetrics: () => { throw new Error("Must read history first"); } } as never, {} as never);
   try {
     const result = await jobs.recoverBatch(task.id, 1);
     assert.equal(queued, true);
