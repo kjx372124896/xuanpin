@@ -42,7 +42,7 @@ export function App() {
       <Route element={<RequireAuth />}>
         <Route element={<AppLayout />}>
           <Route index element={<ProductsPage />} />
-          <Route path="competitors" element={<Suspense fallback={<div className="loading-screen"><Spin /></div>}><CompetitorsPage /></Suspense>} />
+          <Route path="competitors" element={<RequireAdmin><Suspense fallback={<div className="loading-screen"><Spin /></div>}><CompetitorsPage /></Suspense></RequireAdmin>} />
           <Route path="search-trends" element={<Suspense fallback={<div className="loading-screen"><Spin /></div>}><SearchTrendsPage /></Suspense>} />
           <Route path="douyin-selection" element={<Suspense fallback={<div className="loading-screen"><Spin /></div>}><DouyinProductsPage /></Suspense>} />
           <Route path="categories" element={<Suspense fallback={<div className="loading-screen"><Spin /></div>}><CategoriesPage /></Suspense>} />

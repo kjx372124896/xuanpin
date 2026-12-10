@@ -11,7 +11,7 @@ class AddCompetitorsDto {
 export class CompetitorsController {
   constructor(private readonly competitors: CompetitorsService) {}
 
-  @Get() list(@Query() query: { page?: string; pageSize?: string; keyword?: string }) {
+  @Get() @Roles("ADMIN", "SUPER_ADMIN") list(@Query() query: { page?: string; pageSize?: string; keyword?: string }) {
     return this.competitors.list(query);
   }
 

@@ -9,6 +9,7 @@ import { useAuth } from "../auth/AuthContext";
 
 interface CompetitorRow {
   productId: string;
+  listingDate: string | null;
   addedDate: string;
   dataDate: string | null;
   aiPreviousSales: string | null;
@@ -55,6 +56,7 @@ const metricColumns: Array<{ title: string; key: keyof CompetitorRow; width: num
 
 const columns: ColumnsType<CompetitorRow> = [
   { title: "商品ID", dataIndex: "productId", key: "productId", width: 175, fixed: "left", render: (value: string) => <Typography.Text copyable={{ text: value }}>{value}</Typography.Text> },
+  { title: "上架日期", dataIndex: "listingDate", key: "listingDate", width: 115, render: (value: string | null) => value ?? "—" },
   { title: "加入日期", dataIndex: "addedDate", key: "addedDate", width: 115 },
   { title: "数据日期", dataIndex: "dataDate", key: "dataDate", width: 115, render: (value: string | null) => value ?? "—" },
   ...metricColumns.map(({ title, key, width }) => ({
@@ -198,7 +200,7 @@ export function CompetitorsPage() {
             onChange: (keys) => setSelectedIds(keys.map(String)),
           } : undefined}
           loading={listQuery.isLoading}
-          scroll={{ x: 1570, y: Math.max(260, window.innerHeight - 330) }}
+          scroll={{ x: 1700, y: Math.max(260, window.innerHeight - 330) }}
           pagination={{
             current: page, pageSize, total: listQuery.data?.total ?? 0,
             showSizeChanger: true, pageSizeOptions: [50, 100], showTotal: (total) => `共 ${total} 条`,

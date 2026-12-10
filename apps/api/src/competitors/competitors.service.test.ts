@@ -9,6 +9,44 @@ test("只有管理员和超级管理员可以批量新增竞品", () => {
   assert.deepEqual(Reflect.getMetadata(ROLES_KEY, CompetitorsController.prototype.addMany), ["ADMIN", "SUPER_ADMIN"]);
 });
 
+test("竞品查询接口仅允许管理员和超级管理员访问", () => {
+  assert.deepEqual(Reflect.getMetadata(ROLES_KEY, CompetitorsController.prototype.list), ["ADMIN", "SUPER_ADMIN"]);
+});
+
+test("competitor list sorts by added date descending with stable tie-breakers", async () => {
+  let findManyArgs: any;
+  const service = new CompetitorsService({
+    competitorProduct: {
+      count: async () => 0,
+      findMany: async (args: any) => { findManyArgs = args; return []; },
+    },
+  } as never);
+
+  await service.list({ page: "2", pageSize: "50" });
+
+  assert.deepEqual(findManyArgs.orderBy, [
+    { addedDate: "desc" },
+    { createdAt: "desc" },
+    { productId: "desc" },
+  ]);
+  assert.equal(findManyArgs.skip, 50);
+  assert.equal(findManyArgs.take, 50);
+});
+
+test("竞品上架日期使用商品选品相同的商品ID计算规则", async () => {
+  const service = new CompetitorsService({
+    competitorProduct: {
+      count: async () => 2,
+      findMany: async () => [
+        { productId: "1070000000000", addedDate: "2026-12-10" },
+        { productId: "1070278550000", addedDate: "2026-12-10" },
+      ],
+    },
+  } as never);
+  const result = await service.list({});
+  assert.deepEqual(result.items.map((item) => item.listingDate), ["2026-07-29", "2026-07-30"]);
+});
+
 const productId = "1072161563583";
 const markdown = [
   "| 商品ID | 上期销售额 | 销售额 | 点击率 | 转化率 | 加购率 | 加购成本 | 投产比 | 件单价 | 花费 | CPC |",

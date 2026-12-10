@@ -16,7 +16,7 @@ export function AppLayout() {
   const isCompactDataPage = isProductList || location.pathname === "/competitors" || location.pathname === "/search-trends" || location.pathname === "/douyin-selection";
   const items = [
     { key: "/", icon: <ShopOutlined />, label: "商品选品" },
-    { key: "/competitors", icon: <SearchOutlined />, label: "竞品查询" },
+    ...(isAdmin ? [{ key: "/competitors", icon: <SearchOutlined />, label: "竞品查询" }] : []),
     { key: "/douyin-selection", icon: <VideoCameraOutlined />, label: "抖音选品" },
     { key: "/search-trends", icon: <LineChartOutlined />, label: "搜索趋势" },
     { key: "/categories", icon: <AppstoreOutlined />, label: "类目管理" },

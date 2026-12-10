@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { parseAiMetricsMarkdown } from "../products/ai-metrics-parser";
+import { calculateListingDate } from "../products/listing-date";
 
 export function shanghaiDate(now: Date): string {
   return new Date(now.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -23,12 +24,15 @@ export class CompetitorsService {
       this.prisma.competitorProduct.count({ where }),
       this.prisma.competitorProduct.findMany({
         where,
-        orderBy: [{ createdAt: "desc" }, { productId: "desc" }],
+        orderBy: [{ addedDate: "desc" }, { createdAt: "desc" }, { productId: "desc" }],
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),
     ]);
-    return { items, total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
+    return {
+      items: items.map((item) => ({ ...item, listingDate: calculateListingDate(item.productId) })),
+      total, page, pageSize, totalPages: Math.ceil(total / pageSize),
+    };
   }
 
   async addMany(input: unknown) {
