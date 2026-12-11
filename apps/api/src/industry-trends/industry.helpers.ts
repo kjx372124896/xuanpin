@@ -43,6 +43,22 @@ export function comparisonPeriods(month: string, latestDate: string) {
     start: `${month}-01`, end: `${month}-${String(currentDays).padStart(2, "0")}`,
     previousStart: `${previous}-01`, previousEnd: `${previous}-${String(previousDays).padStart(2, "0")}` };
 }
+export interface LunarMonthBoundary { lunarMonthKey: string; monthStart: Date; monthEnd: Date }
+export const lunarMonthLabel = (year: number, month: number, leap: boolean) =>
+  `${year}年${leap ? "闰" : ""}${["正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "腊"][month - 1]}月`;
+export function lunarComparisonPeriods(current: LunarMonthBoundary, previous: LunarMonthBoundary, latestDate: string) {
+  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  const start = iso(current.monthStart), fullEnd = iso(current.monthEnd);
+  if (start > latestDate) throw new Error("农历月份超过数据最新日期");
+  const end = latestDate < fullEnd ? latestDate : fullEnd;
+  const days = (start: string, end: string) => Math.round((Date.parse(end) - Date.parse(start)) / 86400000) + 1;
+  const currentDays = days(start, end), partial = end < fullEnd;
+  const previousStart = iso(previous.monthStart), previousFullEnd = iso(previous.monthEnd);
+  const previousDays = partial ? Math.min(currentDays, days(previousStart, previousFullEnd)) : days(previousStart, previousFullEnd);
+  const previousEnd = iso(new Date(Date.parse(previousStart) + (previousDays - 1) * 86400000));
+  return { calendar: "lunar" as const, month: current.lunarMonthKey, previousMonth: previous.lunarMonthKey,
+    start, end, previousStart, previousEnd, currentDays, previousDays, partial };
+}
 export function growth(previous: number | null, current: number | null) {
   if (previous === null || current === null) return { growth: null, state: "INSUFFICIENT" };
   if (previous === 0) return { growth: null, state: current > 0 ? "FROM_ZERO" : "ZERO" };

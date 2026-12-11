@@ -6,7 +6,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import ExcelJS from "exceljs";
 import { PrismaClient } from "@prisma/client";
-import { IndustryRow, comparisonPeriods, growth, parseIndustryNumber, resolveIndustryCategory } from "./industry.helpers";
+import { IndustryRow, comparisonPeriods, growth, lunarComparisonPeriods, parseIndustryNumber, resolveIndustryCategory } from "./industry.helpers";
 import { parseIndustryWorkbook } from "./industry.parser";
 import { IndustryImportService } from "./industry-import.service";
 import { IndustryTrendsService } from "./industry-trends.service";
@@ -42,10 +42,73 @@ test("真实表格格式：保留0/空值和源比率，去重，拒绝冲突与
   } finally { await rm(folder, { recursive: true, force: true }); }
 });
 
+test("农历跨年与小月/大月环比：完整月使用各月天数，不完整月对齐农历日序", () => {
+  const month = (key: string, start: string, end: string) => ({ lunarMonthKey: key, monthStart: new Date(start), monthEnd: new Date(end) });
+  const current = month("2026-01", "2026-02-17", "2026-03-18"), previous = month("2025-12", "2026-01-19", "2026-02-16");
+  const full = lunarComparisonPeriods(current, previous, "2026-03-18");
+  assert.equal(full.currentDays, 30); assert.equal(full.previousDays, 29); assert.equal(full.previousMonth, "2025-12"); assert.equal(full.partial, false);
+  const partial = lunarComparisonPeriods(current, previous, "2026-02-20");
+  assert.equal(partial.currentDays, 4); assert.equal(partial.previousDays, 4); assert.equal(partial.previousEnd, "2026-01-22"); assert.equal(partial.partial, true);
+  assert.throws(() => lunarComparisonPeriods(current, previous, "2026-02-16"));
+});
+
 const url = process.env.SELECTION_TEST_DATABASE_URL;
 if (url) { const u = new URL(url); if (!["localhost", "127.0.0.1"].includes(u.hostname) || !/\/(selection_review|selection_test)$/.test(u.pathname)) throw new Error("需要独立的本地测试数据库"); }
 const prisma = url ? new PrismaClient({ datasourceUrl: url }) : null;
 after(async () => { await prisma?.$disconnect(); });
+
+test("PostgreSQL：农历转换、闰月、春节跨年、大小月、同期、筛选与趋势均使用真实农历月界", { skip: !prisma }, async () => {
+  const p = prisma!, prefix = `lunar-${randomUUID()}`, categoryPath = `${prefix} / 二级`;
+  const batch = await p.industryImportBatch.create({ data: { userId: prefix.slice(0, 24) } });
+  const file = await p.industryImportFile.create({ data: { batchId: batch.id, name: "lunar.xlsx", path: "unused", hash: prefix } });
+  const imports = new IndustryImportService(p as never), trends = new IndustryTrendsService(p as never);
+  const rows: IndustryRow[] = [];
+  for (let d = new Date("2025-06-25"); d <= new Date("2026-03-22"); d = new Date(+d + 86400000)) {
+    const date = d.toISOString().slice(0, 10);
+    const exposure = date < "2025-07-25" ? 100 : date <= "2025-08-22" ? 200 : date < "2026-01-19" ? 400 : date < "2026-02-17" ? 100 : date <= "2026-03-18" ? 200 : 500;
+    for (const name of ["rising", "sparse"]) {
+      if (name === "sparse" && date === "2026-03-22") continue;
+      rows.push({ keyword: `${prefix}-${name}`, categoryPath, date, row: rows.length + 2, exposure, clicks: exposure / 2, clickRate: .1, conversionRate: .2, competition: 3, bid: .5 });
+    }
+  }
+  try {
+    // Independent civil-date anchors from the HKO 2025/2026 conversion tables.
+    for (const [date, key, lunarDay] of [["2025-07-25", "2025-06-leap", 1], ["2025-08-22", "2025-06-leap", 29], ["2026-02-16", "2025-12", 29], ["2026-02-17", "2026-01", 1], ["2026-03-18", "2026-01", 30]] as const) {
+      const c = await p.industryCalendarDay.findUniqueOrThrow({ where: { date: new Date(date) } });
+      assert.equal(c.lunarMonthKey, key); assert.equal(c.lunarDay, lunarDay); assert.equal(c.isLeapMonth, key.endsWith("leap"));
+    }
+    await imports.writeFile(file.id, prefix, rows); await imports.writeFile(file.id, prefix, rows);
+    assert.equal(await p.industryDaily.count({ where: { keyword: { categoryPath } } }), rows.length);
+    const leap = await trends.keywords({ categoryPath, lunarMonth: "2025-06-leap" }, "lunar-user");
+    assert.equal(leap.periods!.start, "2025-07-25"); assert.equal(leap.periods!.end, "2025-08-22");
+    assert.equal(leap.periods!.currentDays, 29); assert.equal(leap.periods!.previousDays, 30);
+    assert.equal(leap.items[0].current, 200); assert.equal(leap.items[0].previous, 100); assert.equal(leap.items[0].growth, 100);
+    const jan = await trends.keywords({ categoryPath, lunarMonth: "2026-01", minValue: "150", growthFilter: "90", exploding: "true" }, "lunar-user");
+    assert.equal(jan.total, 2); assert.equal(jan.periods!.previousStart, "2026-01-19"); assert.equal(jan.periods!.previousEnd, "2026-02-16");
+    assert.equal(jan.items[0].current, 200); assert.equal(jan.items[0].previous, 100); assert.equal(jan.items[0].growth, 100);
+    assert.equal(jan.items[0].trend.find((t: { month: string; value: number | null }) => t.month === "2025-06-leap")!.value, 200);
+    assert.equal(jan.items[0].peakDate, "2026-03-19"); assert.equal(jan.items[0].peakLunarDate, "2026年二月1日");
+    const partial = await trends.keywords({ categoryPath, lunarMonth: "2026-02", metric: "clicks" }, "lunar-user");
+    assert.equal(partial.periods!.previousEnd, "2026-02-20"); assert.equal(partial.periods!.currentDays, 4);
+    assert.equal(partial.items.find(i => i.keyword.endsWith("-rising"))!.growth, 150);
+    assert.equal(partial.items.find(i => i.keyword.endsWith("-sparse"))!.state, "INSUFFICIENT");
+    const solar = await trends.keywords({ categoryPath, month: "2026-02" }, "lunar-user");
+    assert.ok(Math.abs(solar.items[0].current - (16 * 100 + 12 * 200) / 28) < 1e-8);
+    const options = await trends.options(); assert.equal(options.defaultLunarMonth, "2026-01");
+    assert.equal(options.lunarMonths.find(m => m.value === "2025-06-leap")!.label, "2025年闰六月");
+    const detail = await trends.detail(jan.items[0].id, {});
+    assert.equal(detail.calendar.find(c => c.date === "2026-02-17")!.lunarDate, "2026年正月1日");
+    const opportunities = await trends.opportunities({ categoryPath, lunarMonth: "2026-01" }, "lunar-user");
+    assert.equal(opportunities.heatmap.find(m => m.month === "2025-06-leap")!.growth, 100);
+    assert.equal(opportunities.heatmap.find(m => m.month === "2026-02")!.growth, null);
+    for (const q of [{ lunarMonth: "2026-01", month: "2026-02" }, { lunarMonth: "2026-13" }, { lunarMonth: "2026-06-leap" }, { lunarMonth: "2027-01" }]) await assert.rejects(trends.keywords(q, "lunar-user"));
+    await assert.rejects(imports.writeFile(file.id, prefix, [{ ...rows[0], exposure: 999 }]));
+    assert.equal((await trends.keywords({ categoryPath, lunarMonth: "2025-06-leap" }, "lunar-user")).items[0].growth, 100);
+  } finally {
+    await p.industryKeyword.deleteMany({ where: { categoryPath } }); await p.industryCategory.deleteMany({ where: { path: categoryPath } });
+    await p.industryImportBatch.delete({ where: { id: batch.id } });
+  }
+});
 test("PostgreSQL：月度/同期聚合、覆盖率、热力图、收藏隔离、映射修正、冲突回滚和重复入库", { skip: !prisma }, async () => {
   const p = prisma!, prefix = `industry-${randomUUID()}`, categoryPath = `${prefix} / 二级/名称`;
   const batch = await p.industryImportBatch.create({ data: { userId: prefix.slice(0, 24) } });

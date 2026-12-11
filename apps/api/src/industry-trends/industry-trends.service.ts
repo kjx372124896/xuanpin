@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
-import { comparisonPeriods, monthDays, previousMonth, validDate } from "./industry.helpers";
+import { comparisonPeriods, lunarComparisonPeriods, lunarMonthLabel, monthDays, previousMonth, validDate } from "./industry.helpers";
 
 export type IndustryQuery = Record<string, string | undefined>;
 const safeMetric = (q: IndustryQuery) => q.metric === "clicks" ? "clicks" : "exposure";
@@ -17,16 +17,21 @@ const like = (value: string) => `%${value.replace(/[\\%_]/g, "\\$&")}%`;
 export class IndustryTrendsService {
   constructor(private readonly prisma: PrismaService) {}
   async options() {
-    const [range, categories, months] = await Promise.all([
+    const [range, categories, months, lunarMonths] = await Promise.all([
       this.prisma.industryMonthly.aggregate({ _min: { firstDate: true }, _max: { lastDate: true } }),
       this.prisma.industryCategory.findMany({ orderBy: { path: "asc" } }),
       this.prisma.$queryRaw<{ month: string }[]>(Prisma.sql`SELECT to_char(month,'YYYY-MM') AS month FROM "IndustryMonthly" GROUP BY month ORDER BY month`),
+      this.prisma.$queryRaw<{ lunarMonthKey: string; lunarYear: number; lunarMonth: number; isLeapMonth: boolean; monthStart: Date; monthEnd: Date }[]>(Prisma.sql`
+        SELECT c."lunarMonthKey",c."lunarYear",c."lunarMonth",c."isLeapMonth",c."monthStart",c."monthEnd"
+        FROM (SELECT DISTINCT month FROM "IndustryLunarMonthly") m JOIN "IndustryCalendarDay" c ON c.date=m.month ORDER BY c.date`),
     ]);
     const latestDate = range._max.lastDate ? day(range._max.lastDate) : null;
     const firstDate = range._min.firstDate ? day(range._min.firstDate) : null;
     const latestMonth = latestDate?.slice(0, 7);
     const defaultMonth = latestDate && latestMonth ? (Number(latestDate.slice(8)) === monthDays(latestMonth) ? latestMonth : previousMonth(latestMonth)) : null;
     return { latestDate, firstDate, defaultMonth: months.some(m => m.month === defaultMonth) ? defaultMonth : latestMonth,
+      defaultLunarMonth: lunarMonths.filter(m => latestDate && day(m.monthEnd) <= latestDate).at(-1)?.lunarMonthKey ?? lunarMonths.at(-1)?.lunarMonthKey ?? null,
+      lunarMonths: lunarMonths.map(m => ({ value: m.lunarMonthKey, label: lunarMonthLabel(m.lunarYear, m.lunarMonth, m.isLeapMonth), start: day(m.monthStart), end: day(m.monthEnd) })),
       months: months.map(m => m.month), categories };
   }
   private scope(q: IndustryQuery, userId: string) {
@@ -40,16 +45,27 @@ export class IndustryTrendsService {
       ${q.favorites === "true" ? Prisma.sql`AND EXISTS (SELECT 1 FROM "IndustryFavorite" f WHERE f."keywordId"=k.id AND f."userId"=${userId})` : Prisma.empty}`;
   }
   private async base(q: IndustryQuery, userId: string) {
+    if (q.lunarMonth && (q.month || q.startDate || q.endDate)) throw new BadRequestException("新历月份与农历月份请选择其中一项。");
     const range = await this.prisma.industryMonthly.aggregate({ _max: { lastDate: true } });
     const latest = range._max.lastDate ? day(range._max.lastDate) : null;
     if (!latest) return null;
     const metric = safeMetric(q), metricColumn = Prisma.raw(`"${metric}"`), daysColumn = Prisma.raw(metric === "clicks" ? '"clickDays"' : '"exposureDays"');
     let current: Prisma.Sql, previous: Prisma.Sql;
-    let periods: { start: string; end: string; previousStart: string; previousEnd: string; currentDays: number; previousDays: number; partial: boolean };
+    let periods: { start: string; end: string; previousStart: string; previousEnd: string; currentDays: number; previousDays: number; partial: boolean; calendar?: string; month?: string; previousMonth?: string };
     const aggregate = (start: string, end: string) => Prisma.sql`SELECT d."keywordId",avg(d.${metricColumn}) AS value,count(d.${metricColumn})::int AS days,
       avg(d."clickRate") AS "clickRate",avg(d."conversionRate") AS "conversionRate",avg(d.competition) AS competition,avg(d.bid) AS bid
       FROM "IndustryDaily" d JOIN scoped s ON s.id=d."keywordId" WHERE d.date BETWEEN ${start}::date AND ${end}::date GROUP BY d."keywordId"`;
-    if (q.startDate || q.endDate) {
+    if (q.lunarMonth) {
+      if (!/^\d{4}-(0[1-9]|1[0-2])(-leap)?$/.test(q.lunarMonth)) throw new BadRequestException("农历月份无效。");
+      const currentMonth = await this.prisma.industryCalendarDay.findFirst({ where: { lunarMonthKey: q.lunarMonth, lunarDay: 1 } });
+      const previousCalendar = currentMonth ? await this.prisma.industryCalendarDay.findUnique({ where: { date: new Date(+currentMonth.monthStart - 86400000) } }) : null;
+      if (!currentMonth || !previousCalendar || day(currentMonth.monthStart) > latest) throw new BadRequestException("农历月份无效或超过数据最新日期。");
+      periods = lunarComparisonPeriods(currentMonth, previousCalendar, latest);
+      const monthly = (month: Date) => Prisma.sql`SELECT m."keywordId",m.${metricColumn} AS value,m.${daysColumn} AS days,m."clickRate",m."conversionRate",m.competition,m.bid
+        FROM "IndustryLunarMonthly" m JOIN scoped s ON s.id=m."keywordId" WHERE m.month=${month}::date`;
+      current = monthly(currentMonth.monthStart);
+      previous = periods.partial ? aggregate(periods.previousStart, periods.previousEnd) : monthly(previousCalendar.monthStart);
+    } else if (q.startDate || q.endDate) {
       const end = q.endDate || latest, start = q.startDate || addDays(end, -29);
       if (!validDate(start) || !validDate(end) || end < start || end > latest) throw new BadRequestException("日期范围无效或超过数据最新日期。");
       const length = Math.round((Date.parse(end) - Date.parse(start)) / 86400000) + 1;
@@ -78,7 +94,7 @@ export class IndustryTrendsService {
           WHEN b.value=0 AND a.value>0 THEN 'FROM_ZERO' WHEN b.value=0 THEN 'ZERO' ELSE 'COMPARABLE' END AS state
       FROM scoped s JOIN cur a ON a."keywordId"=s.id LEFT JOIN prev b ON b."keywordId"=s.id),
       scored AS (SELECT *,coalesce(growth>=${minGrowth} AND current>=${minValue} AND increase>=${minIncrease},false) AS exploding FROM paired)`;
-    return { cte, periods, metric, minValue, minGrowth };
+    return { cte, periods, metric, minValue, minGrowth, lunar: Boolean(q.lunarMonth) };
   }
   async keywords(q: IndustryQuery, userId: string) {
     const base = await this.base(q, userId);
@@ -96,17 +112,27 @@ export class IndustryTrendsService {
       this.prisma.$queryRaw<{ count: number }[]>(Prisma.sql`${base.cte} SELECT count(*)::int AS count FROM scored ${filter}`),
     ]);
     const ids = items.map(r => r.id);
-    const trends = ids.length ? await this.prisma.$queryRaw<any[]>(Prisma.sql`SELECT "keywordId",to_char(month,'YYYY-MM') AS month,${Prisma.raw(base.metric)} AS value
-      FROM "IndustryMonthly" WHERE "keywordId" IN (${Prisma.join(ids)}) ORDER BY month`) : [];
+    const trendTable = Prisma.raw(base.lunar ? '"IndustryLunarMonthly"' : '"IndustryMonthly"');
+    const trends = ids.length ? await this.prisma.$queryRaw<{ keywordId: number; month: string; value: number | null }[]>(Prisma.sql`
+      SELECT m."keywordId",to_char(m.month,'YYYY-MM-DD') AS month,m.${Prisma.raw(base.metric)} AS value
+      FROM ${trendTable} m WHERE m."keywordId" IN (${Prisma.join(ids)}) ORDER BY m.month`) : [];
+    const lunarAxis = base.lunar && trends.length ? await this.prisma.industryCalendarDay.findMany({ where: { lunarDay: 1, date: { gte: new Date(trends[0].month), lte: new Date(trends.at(-1)!.month) } }, orderBy: { date: "asc" } }) : [];
     const peaks = ids.length ? await this.prisma.$queryRaw<{ keywordId: number; date: Date; value: number }[]>(Prisma.sql`SELECT DISTINCT ON ("keywordId") "keywordId",date,${Prisma.raw(base.metric)} AS value
       FROM "IndustryDaily" WHERE "keywordId" IN (${Prisma.join(ids)}) AND ${Prisma.raw(base.metric)} IS NOT NULL ORDER BY "keywordId",${Prisma.raw(base.metric)} DESC,date`) : [];
+    const peakCalendar = peaks.length ? await this.prisma.industryCalendarDay.findMany({ where: { date: { in: peaks.map(p => p.date) } } }) : [];
     return { items: items.map(item => {
       const peak = peaks.find(p => p.keywordId === item.id), available = trends.filter(t => t.keywordId === item.id), values = new Map(available.map(t => [t.month, t.value]));
       const trend: { month: string; value: number | null }[] = [];
-      if (available.length) for (let d = new Date(`${available[0].month}-01T00:00:00Z`); day(d).slice(0, 7) <= available.at(-1).month; d.setUTCMonth(d.getUTCMonth() + 1)) {
-        const month = day(d).slice(0, 7); trend.push({ month, value: values.get(month) ?? null });
+      if (available.length && base.lunar) for (const c of lunarAxis) {
+        const month = day(c.date);
+        if (month >= available[0].month && month <= available.at(-1)!.month) trend.push({ month: c.lunarMonthKey, value: values.get(month) ?? null });
       }
-      return { ...item, trend, peakDate: peak ? day(peak.date) : null, peakValue: peak?.value ?? null };
+      else if (available.length) for (let d = new Date(available[0].month); day(d) <= available.at(-1)!.month; d.setUTCMonth(d.getUTCMonth() + 1)) {
+        const month = day(d); trend.push({ month: month.slice(0, 7), value: values.get(month) ?? null });
+      }
+      const calendar = peak && peakCalendar.find(c => +c.date === +peak.date);
+      return { ...item, trend, peakDate: peak ? day(peak.date) : null, peakValue: peak?.value ?? null,
+        peakLunarDate: calendar ? `${lunarMonthLabel(calendar.lunarYear, calendar.lunarMonth, calendar.isLeapMonth)}${calendar.lunarDay}日` : null };
     }), total: total[0].count, page, pageSize, periods: base.periods };
   }
   async opportunities(q: IndustryQuery, userId: string) {
@@ -124,15 +150,20 @@ export class IndustryTrendsService {
     // Full-month comparisons only; partial boundary months remain visibly unavailable.
     const metric = Prisma.raw(safeMetric(q)), countColumn = Prisma.raw(safeMetric(q) === "clicks" ? '"clickDays"' : '"exposureDays"');
     const coverage = number(q, "coverage", 80, 0, 100) / 100;
-    const heatmap = await this.prisma.$queryRaw<any[]>(Prisma.sql`WITH scoped AS (SELECT k.id,c.level1,c.level2,c.level3 FROM "IndustryKeyword" k JOIN "IndustryCategory" c ON c.path=k."categoryPath" ${this.scope(q, userId)}), points AS (
-      SELECT s.*,m.month, CASE WHEN p.${metric}>0 AND m.${countColumn}>=extract(day FROM (m.month+interval '1 month' - interval '1 day'))*${coverage}
-        AND p.${countColumn}>=extract(day FROM (p.month+interval '1 month' - interval '1 day'))*${coverage}
-        AND m."lastDate">=(m.month+interval '1 month' - interval '1 day')::date AND m."firstDate"=m.month
-        AND p."firstDate"=p.month AND p."lastDate">=(p.month+interval '1 month' - interval '1 day')::date
+    const table = Prisma.raw(base.lunar ? '"IndustryLunarMonthly"' : '"IndustryMonthly"');
+    const boundaries = base.lunar ? Prisma.sql`SELECT date AS month,"monthEnd" AS ending,"lunarMonthKey" AS key FROM "IndustryCalendarDay" WHERE "lunarDay"=1`
+      : Prisma.sql`SELECT month,(month+interval '1 month'-interval '1 day')::date AS ending,to_char(month,'YYYY-MM') AS key
+          FROM (SELECT month FROM "IndustryMonthly" UNION SELECT (month-interval '1 month')::date FROM "IndustryMonthly") months`;
+    const heatmap = await this.prisma.$queryRaw<any[]>(Prisma.sql`WITH scoped AS (SELECT k.id,c.level1,c.level2,c.level3 FROM "IndustryKeyword" k JOIN "IndustryCategory" c ON c.path=k."categoryPath" ${this.scope(q, userId)}),
+      boundaries AS (${boundaries}), calendar AS (SELECT *,lag(month) OVER(ORDER BY month) AS previous,lag(ending) OVER(ORDER BY month) AS "previousEnd" FROM boundaries), points AS (
+      SELECT s.*,c.key AS month, CASE WHEN p.${metric}>0 AND m.${countColumn}>=(c.ending-c.month+1)*${coverage}
+        AND p.${countColumn}>=(c."previousEnd"-c.previous+1)*${coverage}
+        AND m."lastDate">=c.ending AND m."firstDate"=c.month
+        AND p."firstDate"=c.previous AND p."lastDate">=c."previousEnd"
         THEN (m.${metric}/p.${metric}-1)*100 END AS growth
-      FROM scoped s JOIN "IndustryMonthly" m ON m."keywordId"=s.id
-      LEFT JOIN "IndustryMonthly" p ON p."keywordId"=s.id AND p.month=(m.month-interval '1 month')::date)
-      SELECT level1,level2,${q.level === "3" ? Prisma.sql`level3` : Prisma.sql`NULL::text AS level3`},to_char(month,'YYYY-MM') AS month,
+      FROM scoped s JOIN ${table} m ON m."keywordId"=s.id JOIN calendar c ON c.month=m.month
+      LEFT JOIN ${table} p ON p."keywordId"=s.id AND p.month=c.previous)
+      SELECT level1,level2,${q.level === "3" ? Prisma.sql`level3` : Prisma.sql`NULL::text AS level3`},month,
         percentile_cont(0.5) WITHIN GROUP(ORDER BY growth) AS growth
       FROM points GROUP BY level1,level2${q.level === "3" ? Prisma.sql`,level3` : Prisma.empty},month ORDER BY month`);
     return { categories, heatmap, periods: base.periods };
@@ -147,7 +178,11 @@ export class IndustryTrendsService {
     }
     const points = await this.prisma.industryDaily.findMany({ where, orderBy: { date: "asc" }, take: 2000,
       select: { date: true, exposure: true, clicks: true, clickRate: true, conversionRate: true, competition: true, bid: true } });
-    return { ...keyword, points: points.map(p => ({ ...p, date: day(p.date) })) };
+    const calendar = points.length ? await this.prisma.industryCalendarDay.findMany({ where: { date: { gte: points[0].date, lte: points.at(-1)!.date } }, orderBy: { date: "asc" } }) : [];
+    return { ...keyword, points: points.map(p => ({ ...p, date: day(p.date) })),
+      calendar: calendar.map(c => ({ date: day(c.date), lunarMonthKey: c.lunarMonthKey,
+        lunarMonthLabel: lunarMonthLabel(c.lunarYear, c.lunarMonth, c.isLeapMonth),
+        lunarDate: `${lunarMonthLabel(c.lunarYear, c.lunarMonth, c.isLeapMonth)}${c.lunarDay}日` })) };
   }
   async favorite(id: number, userId: string, enabled: boolean) {
     if (!await this.prisma.industryKeyword.findUnique({ where: { id }, select: { id: true } })) throw new NotFoundException("关键词不存在。");

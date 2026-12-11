@@ -120,7 +120,11 @@ export class IndustryImportService implements OnModuleInit, OnModuleDestroy {
     }
   }
   async writeFile(fileId: number, hash: string, rows: IndustryRow[]) {
+    if (rows.some(r => r.date < "1900-01-01" || r.date > "2100-12-31")) throw new Error("新历日期须在1900年至2100年之间。");
     await this.prisma.$transaction(async tx => {
+      const dates = [...new Set(rows.map(r => r.date))];
+      const calendarDays = await tx.industryCalendarDay.count({ where: { date: { in: dates.map(d => new Date(d)) } } });
+      if (calendarDays !== dates.length) throw new Error("日期超出农历日历支持范围，请使用1900年至2100年的新历日期。");
       const categories = [...new Set(rows.map(r => r.categoryPath))];
       await tx.industryCategory.createMany({ data: categories.map(path => ({ path, ...resolveIndustryCategory(path) })), skipDuplicates: true });
       const terms = [...new Map(rows.map(r => [JSON.stringify([r.keyword, r.categoryPath]), { keyword: r.keyword, categoryPath: r.categoryPath }])).values()];
@@ -147,6 +151,12 @@ export class IndustryImportService implements OnModuleInit, OnModuleDestroy {
       await tx.$executeRaw(Prisma.sql`INSERT INTO "IndustryMonthly" ("keywordId",month,exposure,clicks,"clickRate","conversionRate",competition,bid,"exposureDays","clickDays","recordDays","firstDate","lastDate")
         SELECT "keywordId",date_trunc('month',date)::date,avg(exposure),avg(clicks),avg("clickRate"),avg("conversionRate"),avg(competition),avg(bid),count(exposure)::int,count(clicks)::int,count(*)::int,min(date),max(date)
         FROM "IndustryDaily" WHERE "keywordId" IN (${Prisma.join(keywords.map(k => k.id))}) GROUP BY "keywordId",date_trunc('month',date)
+        ON CONFLICT ("keywordId",month) DO UPDATE SET exposure=excluded.exposure,clicks=excluded.clicks,"clickRate"=excluded."clickRate","conversionRate"=excluded."conversionRate",competition=excluded.competition,bid=excluded.bid,
+          "exposureDays"=excluded."exposureDays","clickDays"=excluded."clickDays","recordDays"=excluded."recordDays","firstDate"=excluded."firstDate","lastDate"=excluded."lastDate"`);
+      await tx.$executeRaw(Prisma.sql`INSERT INTO "IndustryLunarMonthly" ("keywordId",month,exposure,clicks,"clickRate","conversionRate",competition,bid,"exposureDays","clickDays","recordDays","firstDate","lastDate")
+        SELECT d."keywordId",c."monthStart",avg(d.exposure),avg(d.clicks),avg(d."clickRate"),avg(d."conversionRate"),avg(d.competition),avg(d.bid),count(d.exposure)::int,count(d.clicks)::int,count(*)::int,min(d.date),max(d.date)
+        FROM "IndustryDaily" d JOIN "IndustryCalendarDay" c ON c.date=d.date
+        WHERE d."keywordId" IN (${Prisma.join(keywords.map(k => k.id))}) GROUP BY d."keywordId",c."monthStart"
         ON CONFLICT ("keywordId",month) DO UPDATE SET exposure=excluded.exposure,clicks=excluded.clicks,"clickRate"=excluded."clickRate","conversionRate"=excluded."conversionRate",competition=excluded.competition,bid=excluded.bid,
           "exposureDays"=excluded."exposureDays","clickDays"=excluded."clickDays","recordDays"=excluded."recordDays","firstDate"=excluded."firstDate","lastDate"=excluded."lastDate"`);
       await tx.industryImportFile.update({ where: { id: fileId }, data: { hash, rows: rows.length, status: "COMPLETED", errors: 0, message: null } });

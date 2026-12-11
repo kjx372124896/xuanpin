@@ -10,7 +10,7 @@ import { aggregateIndustryPoints, type DetailMetric } from "./industry-chart";
 import type { IndustryDetail, IndustryItem, IndustryList, IndustryOptions } from "./industry-types";
 
 const metricOptions = [{ label: "展现指数", value: "exposure" }, { label: "点击指数", value: "clicks" }];
-const industryQueryKeys = new Set(["month", "level1", "level2", "keyword", "favorites", "exploding", "growthFilter", "minValue", "page", "pageSize", "sort", "order"]);
+const industryQueryKeys = new Set(["month", "lunarMonth", "level1", "level2", "keyword", "favorites", "exploding", "growthFilter", "minValue", "page", "pageSize", "sort", "order"]);
 const detailMetrics = [...metricOptions, { label: "点击率", value: "clickRate" }, { label: "点击转化率", value: "conversionRate" }, { label: "竞争指数", value: "competition" }, { label: "市场平均出价", value: "bid" }];
 const fmt = (v: number | null, digits = 0) => v === null ? "—" : v.toLocaleString("zh-CN", { maximumFractionDigits: digits });
 const percent = (v: number | null) => v === null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(1)}%`;
@@ -22,18 +22,19 @@ function Sparkline({ trend }: { trend: IndustryItem["trend"] }) {
   return <svg width="132" height="38" viewBox="0 0 132 38" role="img" aria-label="历史各月日均指数趋势"><line x1="3" x2="129" y1="35" y2="35" stroke="#e5eaf3" />{parts.map((p, i) => <polyline key={i} points={p.join(" ")} fill="none" stroke="#315efb" strokeWidth="1.8" />)}</svg>;
 }
 
-function TrendChart({ id, initialMetric = "exposure" }: { id: number; initialMetric?: string }) {
-  const [metric, setMetric] = useState<DetailMetric>(initialMetric as DetailMetric), [granularity, setGranularity] = useState("day");
+function TrendChart({ id, initialMetric = "exposure", lunar = false }: { id: number; initialMetric?: string; lunar?: boolean }) {
+  const [metric, setMetric] = useState<DetailMetric>(initialMetric as DetailMetric), [granularity, setGranularity] = useState(lunar ? "lunarMonth" : "day");
   const query = useQuery({ queryKey: ["industryDetail", id], queryFn: async () => (await api.get<IndustryDetail>(`/industry-trends/keywords/${id}`)).data, staleTime: 60_000 });
   const first = query.data;
-  const values = aggregateIndustryPoints(first?.points ?? [], metric, granularity);
-  const dates = values.map(p => p.date);
+  const values = aggregateIndustryPoints(first?.points ?? [], metric, granularity, first?.calendar);
+  const calendar = new Map(first?.calendar.map(c => [c.date, c]));
+  const dates = values.map(p => granularity === "day" ? `${p.date}\n${calendar.get(p.date)?.lunarDate ?? ""}` : p.date);
   const rate = metric === "clickRate" || metric === "conversionRate";
   const points = first?.points.filter(p => p[metric] !== null) ?? [];
   const peak = points.reduce<(typeof points)[number] | undefined>((best, p) => !best || p[metric]! > best[metric]! ? p : best, undefined);
   return <div className="industry-chart-stack">
     <Space wrap><Select aria-label="趋势指标" value={metric} options={detailMetrics} onChange={setMetric} style={{ width: 150 }} />
-      <Segmented aria-label="趋势粒度" value={granularity} options={[{ label: "日", value: "day" }, { label: "周日均", value: "week" }, { label: "月日均", value: "month" }]} onChange={setGranularity} />
+      <Segmented aria-label="趋势粒度" value={granularity} options={[{ label: "日", value: "day" }, { label: "周日均", value: "week" }, { label: "新历月日均", value: "month" }, { label: "农历月日均", value: "lunarMonth" }]} onChange={setGranularity} />
     </Space>
     {query.isError && <Alert type="error" title="趋势加载失败" description={errorMessage(query.error)} />}
     {query.isLoading ? <Spin /> : !dates.length ? <Empty description="暂无趋势数据" /> : <ReactECharts style={{ height: 350 }} option={{
@@ -42,7 +43,7 @@ function TrendChart({ id, initialMetric = "exposure" }: { id: number; initialMet
       xAxis: { type: "category", data: dates }, yAxis: { type: "value", name: rate ? "%" : "日均值", axisLabel: { formatter: (v: number) => rate ? `${(v * 100).toFixed(1)}%` : fmt(v) } },
       series: [{ name: `${first?.keyword} · ${first?.categoryPath}`, type: "line", showSymbol: false, connectNulls: false, data: values.map(p => p.value) }],
     }} />}
-    {first && <Typography.Text type="secondary">{first.categoryPath} · {first.points[0]?.date}～{first.points.at(-1)?.date} · 有效记录 {points.length} 天{peak ? ` · 峰值 ${rate ? `${(peak[metric]! * 100).toFixed(2)}%` : fmt(peak[metric], 2)}（${peak.date}）` : ""}</Typography.Text>}
+    {first && <Typography.Text type="secondary">{first.categoryPath} · {first.points[0]?.date}～{first.points.at(-1)?.date} · 有效记录 {points.length} 天{peak ? ` · 峰值 ${rate ? `${(peak[metric]! * 100).toFixed(2)}%` : fmt(peak[metric], 2)}（${peak.date} / 农历${calendar.get(peak.date)?.lunarDate ?? "—"}）` : ""}</Typography.Text>}
     <Typography.Text type="secondary">周/月汇总为有效日值的算术平均；空值保留断点，0 参与计算。点击率和点击转化率沿用源表口径。</Typography.Text>
   </div>;
 }
@@ -52,19 +53,26 @@ export function IndustryTrendsPage() {
   const [searchParams, setParams] = useSearchParams(), [detail, setDetail] = useState<IndustryItem | null>(null);
   const params = useMemo(() => new URLSearchParams([...searchParams].filter(([key]) => industryQueryKeys.has(key))), [searchParams]);
   useEffect(() => {
-    if (searchParams.toString() !== params.toString()) setParams(params, { replace: true });
+    const normalized = new URLSearchParams(params);
+    if (normalized.has("lunarMonth")) normalized.delete("month");
+    if (searchParams.toString() !== normalized.toString()) setParams(normalized, { replace: true });
   }, [searchParams, params, setParams]);
   const tableWrapperRef = useRef<HTMLDivElement>(null);
   const [tableScrollY, setTableScrollY] = useState(400);
   const options = useQuery({ queryKey: ["industryOptions"], queryFn: async () => (await api.get<IndustryOptions>("/industry-trends/options")).data, staleTime: 60_000 });
-  const month = params.get("month") || options.data?.defaultMonth || "", metric = "exposure";
-  const query = useMemo<Record<string, string>>(() => ({ ...Object.fromEntries(params), month, metric }), [params, month]);
+  const lunarMonth = params.get("lunarMonth") || (!params.get("month") ? options.data?.defaultLunarMonth : "") || "";
+  const month = lunarMonth ? "" : params.get("month") || options.data?.defaultMonth || "", metric = "exposure";
+  const query = useMemo<Record<string, string>>(() => {
+    const selected = Object.fromEntries(params);
+    delete selected.month; delete selected.lunarMonth;
+    return { ...selected, ...(lunarMonth ? { lunarMonth } : { month }), metric };
+  }, [params, month, lunarMonth]);
   const update = (changes: Record<string, string | undefined>) => {
     const next = new URLSearchParams(params); next.delete("page");
     for (const [key, value] of Object.entries(changes)) { if (value !== undefined && value !== "") next.set(key, value); else next.delete(key); }
     setParams(next);
   };
-  const list = useQuery({ queryKey: ["industryKeywords", query], queryFn: async () => (await api.get<IndustryList>("/industry-trends/keywords", { params: query })).data, enabled: Boolean(month), placeholderData: previous => previous });
+  const list = useQuery({ queryKey: ["industryKeywords", query], queryFn: async () => (await api.get<IndustryList>("/industry-trends/keywords", { params: query })).data, enabled: Boolean(month || lunarMonth), placeholderData: previous => previous });
   const periods = list.data?.periods;
   const page = Number(params.get("page") || 1), pageSize = Number(params.get("pageSize") || 50);
   useEffect(() => {
@@ -95,8 +103,8 @@ export function IndustryTrendsPage() {
   }
   const columns: ColumnsType<IndustryItem> = [
     { title: "关键词 / 类目", key: "keyword", width: 250, fixed: "left", render: (_, r) => <div><Space><Button type="text" size="small" aria-label={`${r.favorite ? "取消收藏" : "收藏"}${r.keyword}`} icon={r.favorite ? <StarFilled style={{ color: "#e9aa32" }} /> : <StarOutlined />} onClick={() => void favorite(r)} /><Button type="link" onClick={() => setDetail(r)}>{r.keyword}</Button></Space><div className="industry-cell-category">{r.level2 || r.categoryPath}{r.level3 ? ` / ${r.level3}` : ""}{r.mappingStatus === "PENDING" && <Tag color="warning">类目待确认</Tag>}</div></div> },
-    { title: "历史月日均走势", key: "trend", width: 150, render: (_, r) => <Sparkline trend={r.trend} /> },
-    { title: "历史峰值日期", dataIndex: "peakDate", width: 125, render: (v: string | null) => v || "—" },
+    { title: `历史${lunarMonth ? "农历" : "新历"}月日均走势`, key: "trend", width: 170, render: (_, r) => <Sparkline trend={r.trend} /> },
+    { title: "历史峰值日期", dataIndex: "peakDate", width: 175, render: (v: string | null, r) => <div>{v || "—"}{r.peakLunarDate && <div className="industry-cell-category">农历{r.peakLunarDate}</div>}</div> },
     { title: "当期日均", key: "current", width: 115, sorter: true, render: (_, r) => fmt(r.current) },
     { title: "对比期日均", dataIndex: "previous", width: 115, render: (v: number | null) => fmt(v) },
     { title: "增长率", key: "growth", width: 120, sorter: true, render: (_, r) => r.state === "FROM_ZERO" ? <Tag color="blue">从零增长</Tag> : r.state === "INSUFFICIENT" ? <Tag>数据不足</Tag> : <Typography.Text type={r.growth && r.growth > 0 ? "danger" : undefined}>{percent(r.growth)}{r.exploding && <Tag color="volcano">暴增</Tag>}</Typography.Text> },
@@ -112,7 +120,8 @@ export function IndustryTrendsPage() {
     {errors.length > 0 && <Alert type="error" showIcon title="加载失败" description={errorMessage(errors[0])} />}
     {!options.isLoading && !options.data?.latestDate ? <Empty description="尚未导入行业趋势数据"><Button type="primary" onClick={() => navigate("/imports?tab=INDUSTRY")}>前往数据导入</Button></Empty> : <>
       <Card className="filter-card industry-filter-card" size="small"><div className="industry-filters">
-        <label>月份<Select aria-label="月份" value={month || undefined} placeholder="按月查询" style={{ width: 150 }} options={months.map(m => ({ value: m, label: m }))} onChange={v => update({ month: v })} /></label>
+        <label>新历月份<Select aria-label="新历月份" value={month || undefined} placeholder="选择新历月份" style={{ width: 155 }} options={months.map(m => ({ value: m, label: m }))} onChange={v => update({ month: v, lunarMonth: undefined })} /></label>
+        <label>农历月份<Select aria-label="农历月份" value={lunarMonth || undefined} placeholder="选择农历月份" style={{ width: 175 }} options={options.data?.lunarMonths.map(m => ({ value: m.value, label: m.label, title: `新历 ${m.start}～${m.end}` }))} onChange={v => update({ lunarMonth: v, month: undefined })} /></label>
         {(["level1", "level2"] as const).map((level, i) => <label key={level}>{["一级类目", "二级类目"][i]}<Select aria-label={["一级类目", "二级类目"][i]} allowClear showSearch optionFilterProp="label" style={{ width: 210 }} value={params.get(level) || undefined} options={levelOptions(level)} onChange={v => update({ [level]: v, ...(level === "level1" ? { level2: undefined } : {}) })} /></label>)}
         <label>关键词搜索<Input.Search aria-label="搜索关键词" placeholder="搜索关键词" key={params.get("keyword") || "empty"} defaultValue={params.get("keyword") || ""} onSearch={v => update({ keyword: v })} allowClear style={{ width: 190 }} /></label>
       </div><div className="industry-filters industry-secondary-filters">
@@ -123,7 +132,7 @@ export function IndustryTrendsPage() {
       </div></Card>
       <Card className="table-card table-card-products industry-table-card" size="small">
         <div className="table-heading">
-          <div className="table-heading-title"><Typography.Text strong>全部关键词</Typography.Text><Tag color="blue">共 {list.data?.total.toLocaleString() ?? 0} 条</Tag></div>
+          <div className="table-heading-title"><Typography.Text strong>全部关键词</Typography.Text><Tag color="blue">共 {list.data?.total.toLocaleString() ?? 0} 条</Tag><Typography.Text type="secondary" title={periods ? `当期新历 ${periods.start}～${periods.end}；对比期新历 ${periods.previousStart}～${periods.previousEnd}` : undefined}>{lunarMonth ? `按农历月统计 · ${options.data?.lunarMonths.find(m => m.value === lunarMonth)?.label ?? lunarMonth}` : `按新历月统计 · ${month}`}</Typography.Text></div>
           <div className="table-heading-actions"><Pagination size="small" current={page} pageSize={pageSize} total={list.data?.total ?? 0} showSizeChanger showQuickJumper pageSizeOptions={[20, 50, 100]} onChange={(next, size) => update({ page: String(size === pageSize ? next : 1), pageSize: String(size) })} /></div>
         </div>
         <div className="products-table-scroll" ref={tableWrapperRef}>
@@ -132,6 +141,6 @@ export function IndustryTrendsPage() {
         </div>
       </Card>
     </>}
-    <Drawer title={detail?.keyword || "关键词趋势"} open={Boolean(detail)} onClose={() => setDetail(null)} size="large" styles={{ wrapper: { maxWidth: "95vw", width: 1040 } }} destroyOnHidden>{detail && <TrendChart key={detail.id} id={detail.id} initialMetric={metric} />}</Drawer>
+    <Drawer title={detail?.keyword || "关键词趋势"} open={Boolean(detail)} onClose={() => setDetail(null)} size="large" styles={{ wrapper: { maxWidth: "95vw", width: 1040 } }} destroyOnHidden>{detail && <TrendChart key={`${detail.id}-${Boolean(lunarMonth)}`} id={detail.id} initialMetric={metric} lunar={Boolean(lunarMonth)} />}</Drawer>
   </div>;
 }

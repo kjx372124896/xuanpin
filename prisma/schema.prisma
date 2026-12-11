@@ -19,6 +19,7 @@ model IndustryKeyword {
   category     IndustryCategory @relation(fields: [categoryPath], references: [path])
   daily        IndustryDaily[]
   monthly      IndustryMonthly[]
+  lunarMonthly IndustryLunarMonthly[]
   favorites    IndustryFavorite[]
   @@unique([keyword, categoryPath])
   @@index([categoryPath])
@@ -41,6 +42,38 @@ model IndustryDaily {
 }
 
 model IndustryMonthly {
+  keywordId Int
+  month DateTime @db.Date
+  exposure Float?
+  clicks Float?
+  clickRate Float?
+  conversionRate Float?
+  competition Float?
+  bid Float?
+  exposureDays Int
+  clickDays Int
+  recordDays Int
+  firstDate DateTime @db.Date
+  lastDate DateTime @db.Date
+  keyword IndustryKeyword @relation(fields: [keywordId], references: [id], onDelete: Cascade)
+  @@id([keywordId, month])
+  @@index([month])
+}
+
+// One shared conversion per civil date; daily source dates remain Gregorian.
+model IndustryCalendarDay {
+  date DateTime @id @db.Date
+  lunarYear Int
+  lunarMonth Int
+  lunarDay Int
+  isLeapMonth Boolean
+  lunarMonthKey String @db.VarChar(12)
+  monthStart DateTime @db.Date
+  monthEnd DateTime @db.Date
+  @@index([monthStart])
+}
+
+model IndustryLunarMonthly {
   keywordId Int
   month DateTime @db.Date
   exposure Float?

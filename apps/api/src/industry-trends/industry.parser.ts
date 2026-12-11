@@ -28,6 +28,7 @@ export async function parseIndustryWorkbook(file: string) {
       const rawDate = row.getCell(columns.get("日期")!).value;
       const date = rawDate instanceof Date ? rawDate.toISOString().slice(0, 10) : read("日期");
       if (!validDate(date)) throw new Error("日期必须是有效的 YYYY-MM-DD 日期");
+      if (date < "1900-01-01" || date > "2100-12-31") throw new Error("新历日期须在1900年至2100年之间，以便计算农历日期");
       const keyword = read("关键词"), categoryPath = read("行业类目");
       if (!keyword || keyword.length > 500 || !categoryPath || categoryPath.length > 500) throw new Error("关键词或行业类目为空或超过500字");
       const record: IndustryRow = { row: n, date, keyword, categoryPath,
