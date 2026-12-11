@@ -11,14 +11,15 @@ export function AppLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const isAdmin = user?.role === "ADMIN" || user?.role === "SUPER_ADMIN";
-  const selectedKey = location.pathname.startsWith("/products/") ? "/" : location.pathname.startsWith("/douyin-selection") ? "/douyin-selection" : location.pathname;
+  const selectedKey = location.pathname.startsWith("/products/") ? "/" : location.pathname.startsWith("/douyin-selection") ? "/douyin-selection" : location.pathname.startsWith("/industry-trends") ? "/industry-trends" : location.pathname;
   const isProductList = location.pathname === "/";
-  const isCompactDataPage = isProductList || location.pathname === "/competitors" || location.pathname === "/search-trends" || location.pathname === "/douyin-selection";
+  const isCompactDataPage = isProductList || location.pathname === "/competitors" || location.pathname === "/search-trends" || location.pathname === "/douyin-selection" || location.pathname.startsWith("/industry-trends");
   const items = [
     { key: "/", icon: <ShopOutlined />, label: "商品选品" },
     ...(isAdmin ? [{ key: "/competitors", icon: <SearchOutlined />, label: "竞品查询" }] : []),
     { key: "/douyin-selection", icon: <VideoCameraOutlined />, label: "抖音选品" },
     { key: "/search-trends", icon: <LineChartOutlined />, label: "搜索趋势" },
+    { key: "/industry-trends", icon: <LineChartOutlined />, label: "行业趋势" },
     { key: "/categories", icon: <AppstoreOutlined />, label: "类目管理" },
     ...(isAdmin ? [{ key: "/dmp-auth", icon: <KeyOutlined />, label: "达摩盘授权 / 后台任务" }] : []),
     ...(user?.role !== "EMPLOYEE" || user.canImport ? [{ key: "/imports", icon: <ImportOutlined />, label: "数据导入" }] : []),
@@ -45,7 +46,7 @@ export function AppLayout() {
       </Sider>
       <Layout>
         {!isCompactDataPage && <Header className="app-header"><div className="header-context">市场数据 · 商品趋势 · 周期追踪</div></Header>}
-        <Content className={isCompactDataPage ? "app-content app-content-products" : "app-content"}><Outlet /></Content>
+        <Content className={location.pathname.startsWith("/industry-trends") ? "app-content app-content-industry" : isCompactDataPage ? "app-content app-content-products" : "app-content"}><Outlet /></Content>
       </Layout>
     </Layout>
   );

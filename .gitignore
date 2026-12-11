@@ -11,4 +11,5 @@ apps/api/storage/
 coverage/
 .DS_Store
 *.log
+.logs/industry-qa/
 *.tsbuildinfo

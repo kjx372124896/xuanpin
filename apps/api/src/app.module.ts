@@ -12,9 +12,10 @@ import { CategoriesModule } from "./categories/categories.module";
 import { SearchTrendsModule } from "./search-trends/search-trends.module";
 import { DouyinProductsModule } from "./douyin-products/douyin-products.module";
 import { CompetitorsModule } from "./competitors/competitors.module";
+import { IndustryTrendsModule } from "./industry-trends/industry-trends.module";
 
 @Module({
-  imports: [PrismaModule, AuthModule, AdminModule, ProductsModule, CompetitorsModule, ImportsModule, DmpModule, CategoriesModule, SearchTrendsModule, DouyinProductsModule],
+  imports: [PrismaModule, AuthModule, AdminModule, ProductsModule, CompetitorsModule, ImportsModule, DmpModule, CategoriesModule, SearchTrendsModule, DouyinProductsModule, IndustryTrendsModule],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useExisting: AuthGuard }],
 })

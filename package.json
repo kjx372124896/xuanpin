@@ -1,6 +1,6 @@
 {
   "name": "selection-tool",
-  "version": "0.6.13",
+  "version": "0.6.14",
   "private": true,
   "packageManager": "pnpm@10.34.9",
   "scripts": {
@@ -15,6 +15,8 @@
     "db:seed": "pnpm --filter @selection/api seed",
     "device:reset": "pnpm --filter @selection/api device:reset --",
     "db:studio": "pnpm exec prisma studio --schema prisma/schema.prisma",
+    "industry:import": "tsx scripts/import-industry.ts",
+    "industry:test": "node scripts/test-industry.cjs",
     "test:parser": "pnpm --filter @selection/api test",
     "deploy:linux": "node scripts/deploy-linux.mjs",
     "update:linux": "node scripts/deploy-linux.mjs --update",

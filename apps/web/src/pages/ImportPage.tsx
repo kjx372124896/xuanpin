@@ -7,6 +7,8 @@ import dayjs from "dayjs";
 import { api, errorMessage } from "../api";
 import { SearchImportPanel } from "../components/SearchImportPanel";
 import { DouyinImportPanel } from "../components/DouyinImportPanel";
+import { IndustryImportPanel } from "../components/IndustryImportPanel";
+import { useSearchParams } from "react-router-dom";
 
 interface PreviewFile {
   id: string; originalName: string; status: string; sheetName: string | null;
@@ -177,14 +179,17 @@ function ProductImportPanel() {
 }
 
 export function ImportPage() {
+  const [params, setParams] = useSearchParams();
   return (
     <div className="page-stack">
       <Tabs
-        defaultActiveKey="PRODUCT_BOARD"
+        activeKey={params.get("tab") || "PRODUCT_BOARD"}
+        onChange={tab => setParams({ tab })}
         items={[
           { key: "PRODUCT_BOARD", label: "商品榜单", children: <ProductImportPanel /> },
           { key: "SEARCH_BOARD", label: "搜索榜单", children: <SearchImportPanel /> },
           { key: "DOUYIN_SHORT_VIDEO_BOARD", label: "抖音短视频榜", children: <DouyinImportPanel /> },
+          { key: "INDUSTRY", label: "行业趋势", children: <IndustryImportPanel /> },
         ]}
       />
     </div>

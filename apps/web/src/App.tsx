@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ReactNode } from "react";
-import { Navigate, Outlet, Route, Routes } from "react-router-dom";
+import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { Spin } from "antd";
 import { useAuth } from "./auth/AuthContext";
 import { AppLayout } from "./components/AppLayout";
@@ -14,6 +14,7 @@ const CategoriesPage = lazy(() => import("./pages/CategoriesPage").then((module)
 const SearchTrendsPage = lazy(() => import("./pages/SearchTrendsPage").then((module) => ({ default: module.SearchTrendsPage })));
 const DouyinProductsPage = lazy(() => import("./pages/DouyinProductsPage").then((module) => ({ default: module.DouyinProductsPage })));
 const CompetitorsPage = lazy(() => import("./pages/CompetitorsPage").then((module) => ({ default: module.CompetitorsPage })));
+const IndustryTrendsPage = lazy(() => import("./pages/IndustryTrendsPage").then(module => ({ default: module.IndustryTrendsPage })));
 
 function RequireAuth() {
   const { user, loading } = useAuth();
@@ -33,6 +34,15 @@ function RequireImporter() {
   return <ImportPage />;
 }
 
+function IndustryTrendsRedirect() {
+  const { pathname, search } = useLocation();
+  const params = new URLSearchParams(search);
+  if (pathname.endsWith("/opportunities")) {
+    ["exploding", "minGrowth", "minIncrease", "level", "sort", "order", "page"].forEach(key => params.delete(key));
+  }
+  return <Navigate to={{ pathname: "/industry-trends", search: params.toString() }} replace />;
+}
+
 export function App() {
   const { user } = useAuth();
   return (
@@ -44,6 +54,9 @@ export function App() {
           <Route index element={<ProductsPage />} />
           <Route path="competitors" element={<RequireAdmin><Suspense fallback={<div className="loading-screen"><Spin /></div>}><CompetitorsPage /></Suspense></RequireAdmin>} />
           <Route path="search-trends" element={<Suspense fallback={<div className="loading-screen"><Spin /></div>}><SearchTrendsPage /></Suspense>} />
+          <Route path="industry-trends" element={<Suspense fallback={<div className="loading-screen"><Spin /></div>}><IndustryTrendsPage /></Suspense>} />
+          <Route path="industry-trends/opportunities" element={<IndustryTrendsRedirect />} />
+          <Route path="industry-trends/keywords" element={<IndustryTrendsRedirect />} />
           <Route path="douyin-selection" element={<Suspense fallback={<div className="loading-screen"><Spin /></div>}><DouyinProductsPage /></Suspense>} />
           <Route path="categories" element={<Suspense fallback={<div className="loading-screen"><Spin /></div>}><CategoriesPage /></Suspense>} />
           <Route path="dmp-auth" element={<RequireAdmin><Suspense fallback={<div className="loading-screen"><Spin /></div>}><DmpAuthPage /></Suspense></RequireAdmin>} />

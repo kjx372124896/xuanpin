@@ -2,6 +2,95 @@ generator client {
   provider = "prisma-client-js"
 }
 
+model IndustryCategory {
+  path         String @id @db.VarChar(500)
+  level1       String? @db.VarChar(255)
+  level2       String? @db.VarChar(255)
+  level3       String? @db.VarChar(255)
+  status       String @default("PENDING") @db.VarChar(20)
+  keywords     IndustryKeyword[]
+  @@index([level1, level2, level3])
+}
+
+model IndustryKeyword {
+  id           Int @id @default(autoincrement())
+  keyword      String @db.VarChar(500)
+  categoryPath String @db.VarChar(500)
+  category     IndustryCategory @relation(fields: [categoryPath], references: [path])
+  daily        IndustryDaily[]
+  monthly      IndustryMonthly[]
+  favorites    IndustryFavorite[]
+  @@unique([keyword, categoryPath])
+  @@index([categoryPath])
+}
+
+model IndustryDaily {
+  keywordId Int
+  date DateTime @db.Date
+  exposure Float?
+  clicks Float?
+  clickRate Float?
+  conversionRate Float?
+  competition Float?
+  bid Float?
+  sourceFileId Int?
+  sourceRow Int?
+  keyword IndustryKeyword @relation(fields: [keywordId], references: [id], onDelete: Cascade)
+  @@id([keywordId, date])
+  @@index([date])
+}
+
+model IndustryMonthly {
+  keywordId Int
+  month DateTime @db.Date
+  exposure Float?
+  clicks Float?
+  clickRate Float?
+  conversionRate Float?
+  competition Float?
+  bid Float?
+  exposureDays Int
+  clickDays Int
+  recordDays Int
+  firstDate DateTime @db.Date
+  lastDate DateTime @db.Date
+  keyword IndustryKeyword @relation(fields: [keywordId], references: [id], onDelete: Cascade)
+  @@id([keywordId, month])
+  @@index([month])
+}
+
+model IndustryFavorite {
+  userId String @db.VarChar(30)
+  keywordId Int
+  keyword IndustryKeyword @relation(fields: [keywordId], references: [id], onDelete: Cascade)
+  @@id([userId, keywordId])
+}
+
+model IndustryImportBatch {
+  id String @id @default(cuid()) @db.VarChar(30)
+  userId String @db.VarChar(30)
+  status String @default("PREVIEW") @db.VarChar(20)
+  createdAt DateTime @default(now())
+  completedAt DateTime?
+  files IndustryImportFile[]
+}
+
+model IndustryImportFile {
+  id Int @id @default(autoincrement())
+  batchId String @db.VarChar(30)
+  name String @db.Text
+  path String @db.Text
+  hash String @db.VarChar(64)
+  status String @default("PREVIEW") @db.VarChar(20)
+  rows Int @default(0)
+  errors Int @default(0)
+  message String? @db.Text
+  claimedAt DateTime?
+  batch IndustryImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  @@index([batchId, status])
+  @@index([hash, status])
+}
+
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")

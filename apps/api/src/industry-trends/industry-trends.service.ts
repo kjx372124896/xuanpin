@@ -1,0 +1,164 @@
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
+import { PrismaService } from "../prisma/prisma.service";
+import { comparisonPeriods, monthDays, previousMonth, validDate } from "./industry.helpers";
+
+export type IndustryQuery = Record<string, string | undefined>;
+const safeMetric = (q: IndustryQuery) => q.metric === "clicks" ? "clicks" : "exposure";
+function number(q: IndustryQuery, key: string, fallback: number, min: number, max: number) {
+  if (q[key] === undefined || q[key] === "") return fallback;
+  const value = Number(q[key]); if (!Number.isFinite(value) || value < min || value > max) throw new BadRequestException(`${key} 超出范围`); return value;
+}
+const day = (value: Date) => value.toISOString().slice(0, 10);
+const addDays = (value: string, days: number) => day(new Date(Date.parse(value) + days * 86400000));
+const like = (value: string) => `%${value.replace(/[\\%_]/g, "\\$&")}%`;
+
+@Injectable()
+export class IndustryTrendsService {
+  constructor(private readonly prisma: PrismaService) {}
+  async options() {
+    const [range, categories, months] = await Promise.all([
+      this.prisma.industryMonthly.aggregate({ _min: { firstDate: true }, _max: { lastDate: true } }),
+      this.prisma.industryCategory.findMany({ orderBy: { path: "asc" } }),
+      this.prisma.$queryRaw<{ month: string }[]>(Prisma.sql`SELECT to_char(month,'YYYY-MM') AS month FROM "IndustryMonthly" GROUP BY month ORDER BY month`),
+    ]);
+    const latestDate = range._max.lastDate ? day(range._max.lastDate) : null;
+    const firstDate = range._min.firstDate ? day(range._min.firstDate) : null;
+    const latestMonth = latestDate?.slice(0, 7);
+    const defaultMonth = latestDate && latestMonth ? (Number(latestDate.slice(8)) === monthDays(latestMonth) ? latestMonth : previousMonth(latestMonth)) : null;
+    return { latestDate, firstDate, defaultMonth: months.some(m => m.month === defaultMonth) ? defaultMonth : latestMonth,
+      months: months.map(m => m.month), categories };
+  }
+  private scope(q: IndustryQuery, userId: string) {
+    return Prisma.sql`WHERE true
+      ${q.level1 ? Prisma.sql`AND c.level1=${q.level1}` : Prisma.empty}
+      ${q.level2 ? Prisma.sql`AND c.level2=${q.level2}` : Prisma.empty}
+      ${q.level3 ? Prisma.sql`AND c.level3=${q.level3}` : Prisma.empty}
+      ${q.categoryPath ? Prisma.sql`AND k."categoryPath"=${q.categoryPath}` : Prisma.empty}
+      ${q.keyword ? Prisma.sql`AND k.keyword ILIKE ${like(q.keyword)}` : Prisma.empty}
+      ${q.pending === "true" ? Prisma.sql`AND c.status='PENDING'` : Prisma.empty}
+      ${q.favorites === "true" ? Prisma.sql`AND EXISTS (SELECT 1 FROM "IndustryFavorite" f WHERE f."keywordId"=k.id AND f."userId"=${userId})` : Prisma.empty}`;
+  }
+  private async base(q: IndustryQuery, userId: string) {
+    const range = await this.prisma.industryMonthly.aggregate({ _max: { lastDate: true } });
+    const latest = range._max.lastDate ? day(range._max.lastDate) : null;
+    if (!latest) return null;
+    const metric = safeMetric(q), metricColumn = Prisma.raw(`"${metric}"`), daysColumn = Prisma.raw(metric === "clicks" ? '"clickDays"' : '"exposureDays"');
+    let current: Prisma.Sql, previous: Prisma.Sql;
+    let periods: { start: string; end: string; previousStart: string; previousEnd: string; currentDays: number; previousDays: number; partial: boolean };
+    const aggregate = (start: string, end: string) => Prisma.sql`SELECT d."keywordId",avg(d.${metricColumn}) AS value,count(d.${metricColumn})::int AS days,
+      avg(d."clickRate") AS "clickRate",avg(d."conversionRate") AS "conversionRate",avg(d.competition) AS competition,avg(d.bid) AS bid
+      FROM "IndustryDaily" d JOIN scoped s ON s.id=d."keywordId" WHERE d.date BETWEEN ${start}::date AND ${end}::date GROUP BY d."keywordId"`;
+    if (q.startDate || q.endDate) {
+      const end = q.endDate || latest, start = q.startDate || addDays(end, -29);
+      if (!validDate(start) || !validDate(end) || end < start || end > latest) throw new BadRequestException("日期范围无效或超过数据最新日期。");
+      const length = Math.round((Date.parse(end) - Date.parse(start)) / 86400000) + 1;
+      if (length > 730) throw new BadRequestException("单次最多查询730天。");
+      periods = { start, end, previousStart: addDays(start, -length), previousEnd: addDays(start, -1), currentDays: length, previousDays: length, partial: false };
+      current = aggregate(start, end); previous = aggregate(periods.previousStart, periods.previousEnd);
+    } else {
+      const month = q.month || latest.slice(0, 7);
+      if (month > latest.slice(0, 7)) throw new BadRequestException("月份超过数据最新日期。");
+      try { periods = comparisonPeriods(month, latest); } catch { throw new BadRequestException("月份无效。"); }
+      const monthly = (month: string) => Prisma.sql`SELECT m."keywordId",m.${metricColumn} AS value,m.${daysColumn} AS days,m."clickRate",m."conversionRate",m.competition,m.bid
+        FROM "IndustryMonthly" m JOIN scoped s ON s.id=m."keywordId" WHERE m.month=${month + "-01"}::date`;
+      current = monthly(month); previous = periods.partial ? aggregate(periods.previousStart, periods.previousEnd) : monthly(previousMonth(month));
+    }
+    const coverage = number(q, "coverage", 80, 0, 100) / 100;
+    const minGrowth = number(q, "minGrowth", 50, -100, 1e9), minValue = number(q, "minValue", 0, 0, 1e15), minIncrease = number(q, "minIncrease", 0, 0, 1e15);
+    const cte = Prisma.sql`WITH scoped AS (SELECT k.id,k.keyword,k."categoryPath",c.level1,c.level2,c.level3,c.status AS "mappingStatus"
+      FROM "IndustryKeyword" k JOIN "IndustryCategory" c ON c.path=k."categoryPath" ${this.scope(q, userId)}),
+      cur AS (${current}), prev AS (${previous}), paired AS (
+      SELECT s.*,a.value AS current,b.value AS previous,coalesce(a.days,0) AS "currentDays",coalesce(b.days,0) AS "previousDays",
+        a."clickRate",a."conversionRate",a.competition,a.bid,
+        CASE WHEN b.value>0 AND a.value IS NOT NULL AND a.days>=${periods.currentDays * coverage} AND b.days>=${periods.previousDays * coverage}
+          THEN (a.value/b.value-1)*100 ELSE NULL END AS growth,
+        a.value-b.value AS increase,
+        CASE WHEN a.value IS NULL OR b.value IS NULL OR coalesce(a.days,0)<${periods.currentDays * coverage} OR coalesce(b.days,0)<${periods.previousDays * coverage} THEN 'INSUFFICIENT'
+          WHEN b.value=0 AND a.value>0 THEN 'FROM_ZERO' WHEN b.value=0 THEN 'ZERO' ELSE 'COMPARABLE' END AS state
+      FROM scoped s JOIN cur a ON a."keywordId"=s.id LEFT JOIN prev b ON b."keywordId"=s.id),
+      scored AS (SELECT *,coalesce(growth>=${minGrowth} AND current>=${minValue} AND increase>=${minIncrease},false) AS exploding FROM paired)`;
+    return { cte, periods, metric, minValue, minGrowth };
+  }
+  async keywords(q: IndustryQuery, userId: string) {
+    const base = await this.base(q, userId);
+    if (!base) return { items: [], total: 0, periods: null };
+    const page = Math.floor(number(q, "page", 1, 1, 1e7)), pageSize = Math.floor(number(q, "pageSize", 50, 1, 100));
+    const sort = ["growth", "increase", "current", "keyword"].includes(q.sort ?? "") ? q.sort! : "current";
+    const order = q.order === "asc" ? "ASC" : "DESC";
+    const filter = Prisma.sql`WHERE true ${q.exploding === "true" ? Prisma.sql`AND exploding` : Prisma.empty}
+      ${q.growthFilter ? Prisma.sql`AND growth>=${number(q, "growthFilter", 0, -100, 1e9)}` : Prisma.empty}
+      ${q.minValue ? Prisma.sql`AND current>=${base.minValue}` : Prisma.empty}
+      ${q.zero === "hide" ? Prisma.sql`AND current>0` : q.zero === "only" ? Prisma.sql`AND current=0` : Prisma.empty}`;
+    const [items, total] = await Promise.all([
+      this.prisma.$queryRaw<any[]>(Prisma.sql`${base.cte} SELECT s.*,EXISTS(SELECT 1 FROM "IndustryFavorite" f WHERE f."keywordId"=s.id AND f."userId"=${userId}) AS favorite
+        FROM scored s ${filter} ORDER BY ${Prisma.raw(sort)} ${Prisma.raw(order)} NULLS LAST,id LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`),
+      this.prisma.$queryRaw<{ count: number }[]>(Prisma.sql`${base.cte} SELECT count(*)::int AS count FROM scored ${filter}`),
+    ]);
+    const ids = items.map(r => r.id);
+    const trends = ids.length ? await this.prisma.$queryRaw<any[]>(Prisma.sql`SELECT "keywordId",to_char(month,'YYYY-MM') AS month,${Prisma.raw(base.metric)} AS value
+      FROM "IndustryMonthly" WHERE "keywordId" IN (${Prisma.join(ids)}) ORDER BY month`) : [];
+    const peaks = ids.length ? await this.prisma.$queryRaw<{ keywordId: number; date: Date; value: number }[]>(Prisma.sql`SELECT DISTINCT ON ("keywordId") "keywordId",date,${Prisma.raw(base.metric)} AS value
+      FROM "IndustryDaily" WHERE "keywordId" IN (${Prisma.join(ids)}) AND ${Prisma.raw(base.metric)} IS NOT NULL ORDER BY "keywordId",${Prisma.raw(base.metric)} DESC,date`) : [];
+    return { items: items.map(item => {
+      const peak = peaks.find(p => p.keywordId === item.id), available = trends.filter(t => t.keywordId === item.id), values = new Map(available.map(t => [t.month, t.value]));
+      const trend: { month: string; value: number | null }[] = [];
+      if (available.length) for (let d = new Date(`${available[0].month}-01T00:00:00Z`); day(d).slice(0, 7) <= available.at(-1).month; d.setUTCMonth(d.getUTCMonth() + 1)) {
+        const month = day(d).slice(0, 7); trend.push({ month, value: values.get(month) ?? null });
+      }
+      return { ...item, trend, peakDate: peak ? day(peak.date) : null, peakValue: peak?.value ?? null };
+    }), total: total[0].count, page, pageSize, periods: base.periods };
+  }
+  async opportunities(q: IndustryQuery, userId: string) {
+    const base = await this.base(q, userId);
+    if (!base) return { categories: [], heatmap: [], periods: null };
+    const group = q.level === "3" ? 'coalesce(level3,\'无三级类目\')' : 'coalesce(level2,\'无二级类目\')';
+    const categories = await this.prisma.$queryRaw<any[]>(Prisma.sql`${base.cte}
+      SELECT level1,level2,${q.level === "3" ? Prisma.sql`level3` : Prisma.sql`NULL::text AS level3`},${Prisma.raw(group)} AS name,
+        count(*)::int AS words,count(*) FILTER(WHERE state='COMPARABLE')::int AS comparable,
+        count(*) FILTER(WHERE exploding)::int AS explosions,count(*) FILTER(WHERE growth>0)::int AS rising,
+        percentile_cont(0.5) WITHIN GROUP(ORDER BY growth) AS "medianGrowth",
+        (array_agg(keyword ORDER BY exploding DESC,growth DESC NULLS LAST,id))[1:3] AS representatives
+      FROM scored GROUP BY level1,level2${q.level === "3" ? Prisma.sql`,level3` : Prisma.empty}
+      ORDER BY explosions DESC,"medianGrowth" DESC NULLS LAST,level1,level2 LIMIT 100`);
+    // Full-month comparisons only; partial boundary months remain visibly unavailable.
+    const metric = Prisma.raw(safeMetric(q)), countColumn = Prisma.raw(safeMetric(q) === "clicks" ? '"clickDays"' : '"exposureDays"');
+    const coverage = number(q, "coverage", 80, 0, 100) / 100;
+    const heatmap = await this.prisma.$queryRaw<any[]>(Prisma.sql`WITH scoped AS (SELECT k.id,c.level1,c.level2,c.level3 FROM "IndustryKeyword" k JOIN "IndustryCategory" c ON c.path=k."categoryPath" ${this.scope(q, userId)}), points AS (
+      SELECT s.*,m.month, CASE WHEN p.${metric}>0 AND m.${countColumn}>=extract(day FROM (m.month+interval '1 month' - interval '1 day'))*${coverage}
+        AND p.${countColumn}>=extract(day FROM (p.month+interval '1 month' - interval '1 day'))*${coverage}
+        AND m."lastDate">=(m.month+interval '1 month' - interval '1 day')::date AND m."firstDate"=m.month
+        AND p."firstDate"=p.month AND p."lastDate">=(p.month+interval '1 month' - interval '1 day')::date
+        THEN (m.${metric}/p.${metric}-1)*100 END AS growth
+      FROM scoped s JOIN "IndustryMonthly" m ON m."keywordId"=s.id
+      LEFT JOIN "IndustryMonthly" p ON p."keywordId"=s.id AND p.month=(m.month-interval '1 month')::date)
+      SELECT level1,level2,${q.level === "3" ? Prisma.sql`level3` : Prisma.sql`NULL::text AS level3`},to_char(month,'YYYY-MM') AS month,
+        percentile_cont(0.5) WITHIN GROUP(ORDER BY growth) AS growth
+      FROM points GROUP BY level1,level2${q.level === "3" ? Prisma.sql`,level3` : Prisma.empty},month ORDER BY month`);
+    return { categories, heatmap, periods: base.periods };
+  }
+  async detail(id: number, q: IndustryQuery) {
+    const keyword = await this.prisma.industryKeyword.findUnique({ where: { id }, include: { category: true } });
+    if (!keyword) throw new NotFoundException("关键词不存在。");
+    const where: Prisma.IndustryDailyWhereInput = { keywordId: id };
+    if (q.startDate || q.endDate) {
+      if ((q.startDate && !validDate(q.startDate)) || (q.endDate && !validDate(q.endDate))) throw new BadRequestException("日期格式无效。");
+      where.date = { ...(q.startDate ? { gte: new Date(q.startDate) } : {}), ...(q.endDate ? { lte: new Date(q.endDate) } : {}) };
+    }
+    const points = await this.prisma.industryDaily.findMany({ where, orderBy: { date: "asc" }, take: 2000,
+      select: { date: true, exposure: true, clicks: true, clickRate: true, conversionRate: true, competition: true, bid: true } });
+    return { ...keyword, points: points.map(p => ({ ...p, date: day(p.date) })) };
+  }
+  async favorite(id: number, userId: string, enabled: boolean) {
+    if (!await this.prisma.industryKeyword.findUnique({ where: { id }, select: { id: true } })) throw new NotFoundException("关键词不存在。");
+    if (enabled) await this.prisma.industryFavorite.upsert({ where: { userId_keywordId: { userId, keywordId: id } }, create: { userId, keywordId: id }, update: {} });
+    else await this.prisma.industryFavorite.deleteMany({ where: { userId, keywordId: id } });
+    return { favorite: enabled };
+  }
+  async mapCategory(body: { path: string; level1: string; level2?: string; level3?: string }) {
+    if (typeof body.path !== "string" || typeof body.level1 !== "string" || !body.level1.trim() || body.level1.length > 255 ||
+      [body.level2, body.level3].some(v => v != null && (typeof v !== "string" || v.length > 255)) || (body.level3?.trim() && !body.level2?.trim())) throw new BadRequestException("请填写有效的一级、二级、三级类目。");
+    if (!await this.prisma.industryCategory.findUnique({ where: { path: body.path } })) throw new NotFoundException("类目不存在。");
+    return this.prisma.industryCategory.update({ where: { path: body.path }, data: { level1: body.level1.trim(), level2: body.level2?.trim() || null, level3: body.level3?.trim() || null, status: "MAPPED" } });
+  }
+}
