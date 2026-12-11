@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
+import ExcelJS from "exceljs";
 import { PrismaService } from "../prisma/prisma.service";
 import { comparisonPeriods, lunarComparisonPeriods, lunarMonthLabel, monthDays, previousMonth, validDate } from "./industry.helpers";
 
@@ -96,7 +97,7 @@ export class IndustryTrendsService {
       scored AS (SELECT *,coalesce(growth>=${minGrowth} AND current>=${minValue} AND increase>=${minIncrease},false) AS exploding FROM paired)`;
     return { cte, periods, metric, minValue, minGrowth, lunar: Boolean(q.lunarMonth) };
   }
-  async keywords(q: IndustryQuery, userId: string) {
+  async keywords(q: IndustryQuery, userId: string, paginate = true) {
     const base = await this.base(q, userId);
     if (!base) return { items: [], total: 0, periods: null };
     const page = Math.floor(number(q, "page", 1, 1, 1e7)), pageSize = Math.floor(number(q, "pageSize", 50, 1, 100));
@@ -108,7 +109,7 @@ export class IndustryTrendsService {
       ${q.zero === "hide" ? Prisma.sql`AND current>0` : q.zero === "only" ? Prisma.sql`AND current=0` : Prisma.empty}`;
     const [items, total] = await Promise.all([
       this.prisma.$queryRaw<any[]>(Prisma.sql`${base.cte} SELECT s.*,EXISTS(SELECT 1 FROM "IndustryFavorite" f WHERE f."keywordId"=s.id AND f."userId"=${userId}) AS favorite
-        FROM scored s ${filter} ORDER BY ${Prisma.raw(sort)} ${Prisma.raw(order)} NULLS LAST,id LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`),
+        FROM scored s ${filter} ORDER BY ${Prisma.raw(sort)} ${Prisma.raw(order)} NULLS LAST,id ${paginate ? Prisma.sql`LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}` : Prisma.empty}`),
       this.prisma.$queryRaw<{ count: number }[]>(Prisma.sql`${base.cte} SELECT count(*)::int AS count FROM scored ${filter}`),
     ]);
     const ids = items.map(r => r.id);
@@ -120,8 +121,15 @@ export class IndustryTrendsService {
     const peaks = ids.length ? await this.prisma.$queryRaw<{ keywordId: number; date: Date; value: number }[]>(Prisma.sql`SELECT DISTINCT ON ("keywordId") "keywordId",date,${Prisma.raw(base.metric)} AS value
       FROM "IndustryDaily" WHERE "keywordId" IN (${Prisma.join(ids)}) AND ${Prisma.raw(base.metric)} IS NOT NULL ORDER BY "keywordId",${Prisma.raw(base.metric)} DESC,date`) : [];
     const peakCalendar = peaks.length ? await this.prisma.industryCalendarDay.findMany({ where: { date: { in: peaks.map(p => p.date) } } }) : [];
+    const peaksById = new Map(peaks.map(p => [p.keywordId, p]));
+    const calendarByDate = new Map(peakCalendar.map(c => [+c.date, c]));
+    const trendsById = new Map<number, typeof trends>();
+    for (const trend of trends) {
+      const group = trendsById.get(trend.keywordId);
+      if (group) group.push(trend); else trendsById.set(trend.keywordId, [trend]);
+    }
     return { items: items.map(item => {
-      const peak = peaks.find(p => p.keywordId === item.id), available = trends.filter(t => t.keywordId === item.id), values = new Map(available.map(t => [t.month, t.value]));
+      const peak = peaksById.get(item.id), available = trendsById.get(item.id) ?? [], values = new Map(available.map(t => [t.month, t.value]));
       const trend: { month: string; value: number | null }[] = [];
       if (available.length && base.lunar) for (const c of lunarAxis) {
         const month = day(c.date);
@@ -130,10 +138,51 @@ export class IndustryTrendsService {
       else if (available.length) for (let d = new Date(available[0].month); day(d) <= available.at(-1)!.month; d.setUTCMonth(d.getUTCMonth() + 1)) {
         const month = day(d); trend.push({ month: month.slice(0, 7), value: values.get(month) ?? null });
       }
-      const calendar = peak && peakCalendar.find(c => +c.date === +peak.date);
+      const calendar = peak && calendarByDate.get(+peak.date);
       return { ...item, trend, peakDate: peak ? day(peak.date) : null, peakValue: peak?.value ?? null,
         peakLunarDate: calendar ? `${lunarMonthLabel(calendar.lunarYear, calendar.lunarMonth, calendar.isLeapMonth)}${calendar.lunarDay}日` : null };
     }), total: total[0].count, page, pageSize, periods: base.periods };
+  }
+  async exportKeywords(q: IndustryQuery, userId: string) {
+    const data = await this.keywords({ ...q, page: "1", pageSize: "100" }, userId, false);
+    const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet("行业趋势");
+    const historyMonths = [...new Set<string>(data.items.flatMap(item => item.trend.map((point: { month: string }) => point.month)))].sort();
+    sheet.columns = [
+      { header: "关键词", key: "keyword", width: 28 }, { header: "行业类目", key: "categoryPath", width: 40 },
+      { header: "一级类目", key: "level1", width: 24 }, { header: "二级类目", key: "level2", width: 24 }, { header: "三级类目", key: "level3", width: 24 },
+      { header: "类目状态", key: "mappingStatus", width: 16 }, { header: "历史峰值日期", key: "peakDate", width: 18 }, { header: "历史峰值农历日期", key: "peakLunarDate", width: 25 },
+      { header: "当期日均", key: "current", width: 18, style: { numFmt: "0.00" } }, { header: "对比期日均", key: "previous", width: 18, style: { numFmt: "0.00" } },
+      { header: "增长率", key: "growth", width: 16, style: { numFmt: "0.0%" } }, { header: "增长状态", key: "state", width: 16 },
+      { header: "日均增加值", key: "increase", width: 18, style: { numFmt: "0.00" } },
+      { header: "当期有效天数", key: "currentDays", width: 18 }, { header: "当期覆盖率", key: "currentCoverage", width: 18, style: { numFmt: "0%" } },
+      { header: "对比期有效天数", key: "previousDays", width: 18 }, { header: "对比期覆盖率", key: "previousCoverage", width: 18, style: { numFmt: "0%" } },
+      { header: "点击率（日均）", key: "clickRate", width: 20, style: { numFmt: "0.00%" } }, { header: "点击转化率（日均）", key: "conversionRate", width: 22, style: { numFmt: "0.00%" } },
+      { header: "竞争指数（日均）", key: "competition", width: 22, style: { numFmt: "0.00" } }, { header: "平均出价（日均）", key: "bid", width: 22, style: { numFmt: "0.00" } },
+      { header: "我的收藏", key: "favorite", width: 14 }, { header: "暴增词", key: "exploding", width: 14 },
+      ...historyMonths.map(month => ({ header: `${q.lunarMonth ? "农历" : "新历"}${month}日均`, key: `history:${month}`, width: 25, style: { numFmt: "0.00" } })),
+    ];
+    const states: Record<string, string> = { FROM_ZERO: "从零增长", INSUFFICIENT: "数据不足", ZERO: "持平（零值）", COMPARABLE: "可比较" };
+    for (const item of data.items) sheet.addRow({
+      ...item, mappingStatus: item.mappingStatus === "PENDING" ? "类目待确认" : "已确认",
+      growth: item.growth === null ? null : item.growth / 100, state: states[item.state] ?? item.state,
+      currentCoverage: data.periods?.currentDays ? item.currentDays / data.periods.currentDays : null,
+      previousCoverage: data.periods?.previousDays ? item.previousDays / data.periods.previousDays : null,
+      favorite: item.favorite ? "是" : "否", exploding: item.exploding ? "是" : "否",
+      ...Object.fromEntries(item.trend.map((point: { month: string; value: number | null }) => [`history:${point.month}`, point.value])),
+    });
+    sheet.views = [{ state: "frozen", ySplit: 1, xSplit: 1 }];
+    sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: Math.max(1, sheet.rowCount), column: sheet.columnCount } };
+    sheet.getRow(1).font = { bold: true };
+    const info = workbook.addWorksheet("统计说明");
+    info.columns = [{ width: 24 }, { width: 80 }];
+    info.addRows([
+      ["统计口径", q.lunarMonth ? "农历月" : "新历月"], ["统计月份", q.lunarMonth || q.month || data.periods?.start.slice(0, 7) || "无数据"],
+      ["当期新历日期", data.periods ? `${data.periods.start}～${data.periods.end}` : "无数据"],
+      ["对比期新历日期", data.periods ? `${data.periods.previousStart}～${data.periods.previousEnd}` : "无数据"],
+      ["统计指标", safeMetric(q) === "clicks" ? "点击指数" : "展现指数"], ["导出条数", data.items.length],
+      ["导出范围", "当前筛选和排序下的全部结果"], ["空值说明", "空白表示无数据，0 为有效数值；增长率沿用列表的覆盖率规则。"],
+    ]);
+    return Buffer.from(await workbook.xlsx.writeBuffer());
   }
   async opportunities(q: IndustryQuery, userId: string) {
     const base = await this.base(q, userId);

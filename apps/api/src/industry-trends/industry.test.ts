@@ -88,6 +88,13 @@ test("PostgreSQL：农历转换、闰月、春节跨年、大小月、同期、�
     assert.equal(jan.items[0].current, 200); assert.equal(jan.items[0].previous, 100); assert.equal(jan.items[0].growth, 100);
     assert.equal(jan.items[0].trend.find((t: { month: string; value: number | null }) => t.month === "2025-06-leap")!.value, 200);
     assert.equal(jan.items[0].peakDate, "2026-03-19"); assert.equal(jan.items[0].peakLunarDate, "2026年二月1日");
+    const lunarExport = new ExcelJS.Workbook();
+    await lunarExport.xlsx.load(Uint8Array.from(await trends.exportKeywords({ categoryPath, lunarMonth: "2026-01", minValue: "150", growthFilter: "90", exploding: "true", page: "2", pageSize: "1" }, "lunar-user")).buffer);
+    const lunarSheet = lunarExport.getWorksheet("行业趋势")!;
+    const lunarHeaders = lunarSheet.getRow(1).values; assert.ok(Array.isArray(lunarHeaders));
+    const leapColumn = lunarHeaders.indexOf("农历2025-06-leap日均");
+    assert.equal(lunarSheet.rowCount, 3); assert.ok(leapColumn > 0); assert.equal(lunarSheet.getRow(2).getCell(leapColumn).value, 200);
+    assert.equal(lunarExport.getWorksheet("统计说明")!.getCell("B2").value, "2026-01");
     const partial = await trends.keywords({ categoryPath, lunarMonth: "2026-02", metric: "clicks" }, "lunar-user");
     assert.equal(partial.periods!.previousEnd, "2026-02-20"); assert.equal(partial.periods!.currentDays, 4);
     assert.equal(partial.items.find(i => i.keyword.endsWith("-rising"))!.growth, 150);
@@ -135,6 +142,33 @@ test("PostgreSQL：月度/同期聚合、覆盖率、热力图、收藏隔离、
     assert.equal((await trends.keywords({ categoryPath, month: "2026-12", exploding: "true" }, "user-a")).total, 1);
     await trends.favorite(rising.id, "user-a", true); assert.equal((await trends.keywords({ categoryPath, favorites: "true", month: "2026-12" }, "user-a")).total, 1);
     assert.equal((await trends.keywords({ categoryPath, favorites: "true", month: "2026-12" }, "user-b")).total, 0);
+    const exported = new ExcelJS.Workbook();
+    await exported.xlsx.load(Uint8Array.from(await trends.exportKeywords({ categoryPath, month: "2026-12", sort: "growth", page: "2", pageSize: "1" }, "user-a")).buffer);
+    const exportedSheet = exported.getWorksheet("行业趋势")!;
+    const column = (header: string) => {
+      const values = exportedSheet.getRow(1).values;
+      assert.ok(Array.isArray(values));
+      const index = values.indexOf(header); assert.ok(index > 0, header); return index;
+    };
+    assert.equal(exportedSheet.rowCount, 5, "导出包含全部匹配结果，不受当前页码和每页条数限制");
+    assert.deepEqual(exportedSheet.getRows(2, 4)!.map(row => row.getCell(column("关键词")).value), dec.items.map(item => item.keyword));
+    const exportedRising = exportedSheet.getRows(2, 4)!.find(row => row.getCell(column("关键词")).value === rising.keyword)!;
+    assert.equal(exportedRising.getCell(column("增长率")).value, 1);
+    assert.equal(exportedRising.getCell(column("增长率")).numFmt, "0.0%");
+    assert.equal(exportedRising.getCell(column("点击转化率（日均）")).value, 1.5);
+    assert.equal(exportedRising.getCell(column("当期覆盖率")).value, 1);
+    assert.equal(exportedRising.getCell(column("我的收藏")).value, "是");
+    const exportedZero = exportedSheet.getRows(2, 4)!.find(row => row.getCell(column("关键词")).value === zero.keyword)!;
+    assert.equal(exportedZero.getCell(column("对比期日均")).value, 0);
+    assert.equal(exportedZero.getCell(column("增长率")).value, null);
+    assert.equal(exportedZero.getCell(column("增长状态")).value, "从零增长");
+    assert.equal(exportedZero.getCell(column("新历2026-11日均")).value, 0);
+    assert.equal(exported.getWorksheet("统计说明")!.getCell("B4").value, "2026-11-01～2026-11-08");
+    for (const [user, expectedRows] of [["user-a", 2], ["user-b", 1]] as const) {
+      const favoritesExport = new ExcelJS.Workbook();
+      await favoritesExport.xlsx.load(Uint8Array.from(await trends.exportKeywords({ categoryPath, favorites: "true", month: "2026-12" }, user)).buffer);
+      assert.equal(favoritesExport.getWorksheet("行业趋势")!.rowCount, expectedRows, "导出遵守收藏筛选和用户隔离");
+    }
     const opp = await trends.opportunities({ categoryPath, month: "2026-11" }, "user-a");
     assert.equal(opp.categories.length, 1); assert.equal(opp.categories[0].medianGrowth, 100); assert.equal(opp.heatmap.find(i => i.month === "2026-12")!.growth, null);
     await trends.mapCategory({ path: categoryPath, level1: prefix, level2: "修正二级", level3: "三级" });

@@ -3,7 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Checkbox, Drawer, Empty, Input, InputNumber, Pagination, Segmented, Select, Space, Spin, Table, Tag, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { ReloadOutlined, StarFilled, StarOutlined } from "@ant-design/icons";
+import { DownloadOutlined, ReloadOutlined, StarFilled, StarOutlined } from "@ant-design/icons";
+import { isAxiosError } from "axios";
 import ReactECharts from "echarts-for-react";
 import { api, errorMessage } from "../api";
 import { aggregateIndustryPoints, type DetailMetric } from "./industry-chart";
@@ -59,6 +60,7 @@ export function IndustryTrendsPage() {
   }, [searchParams, params, setParams]);
   const tableWrapperRef = useRef<HTMLDivElement>(null);
   const [tableScrollY, setTableScrollY] = useState(400);
+  const [exporting, setExporting] = useState(false);
   const options = useQuery({ queryKey: ["industryOptions"], queryFn: async () => (await api.get<IndustryOptions>("/industry-trends/options")).data, staleTime: 60_000 });
   const lunarMonth = params.get("lunarMonth") || (!params.get("month") ? options.data?.defaultLunarMonth : "") || "";
   const month = lunarMonth ? "" : params.get("month") || options.data?.defaultMonth || "", metric = "exposure";
@@ -101,6 +103,25 @@ export function IndustryTrendsPage() {
     try { await api.post(`/industry-trends/keywords/${row.id}/favorite`, { enabled: !row.favorite }); await queryClient.invalidateQueries({ queryKey: ["industryKeywords"] }); }
     catch (e) { message.error(errorMessage(e)); }
   }
+  async function exportKeywords() {
+    setExporting(true);
+    try {
+      const response = await api.get<Blob>("/industry-trends/keywords/export", { params: query, responseType: "blob", timeout: 180_000 });
+      const url = URL.createObjectURL(response.data), link = document.createElement("a");
+      link.href = url;
+      link.download = `行业趋势_${lunarMonth ? "农历" : "新历"}_${lunarMonth || month}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      message.success("导出成功");
+    } catch (e) {
+      if (isAxiosError(e) && e.response?.data instanceof Blob) {
+        try { e.response.data = JSON.parse(await e.response.data.text()); } catch { /* 保留原始请求错误。 */ }
+      }
+      message.error(`导出失败：${errorMessage(e)}`);
+    } finally { setExporting(false); }
+  }
   const columns: ColumnsType<IndustryItem> = [
     { title: "关键词 / 类目", key: "keyword", width: 250, fixed: "left", render: (_, r) => <div><Space><Button type="text" size="small" aria-label={`${r.favorite ? "取消收藏" : "收藏"}${r.keyword}`} icon={r.favorite ? <StarFilled style={{ color: "#e9aa32" }} /> : <StarOutlined />} onClick={() => void favorite(r)} /><Button type="link" onClick={() => setDetail(r)}>{r.keyword}</Button></Space><div className="industry-cell-category">{r.level2 || r.categoryPath}{r.level3 ? ` / ${r.level3}` : ""}{r.mappingStatus === "PENDING" && <Tag color="warning">类目待确认</Tag>}</div></div> },
     { title: `历史${lunarMonth ? "农历" : "新历"}月日均走势`, key: "trend", width: 170, render: (_, r) => <Sparkline trend={r.trend} /> },
@@ -133,7 +154,7 @@ export function IndustryTrendsPage() {
       <Card className="table-card table-card-products industry-table-card" size="small">
         <div className="table-heading">
           <div className="table-heading-title"><Typography.Text strong>全部关键词</Typography.Text><Tag color="blue">共 {list.data?.total.toLocaleString() ?? 0} 条</Tag><Typography.Text type="secondary" title={periods ? `当期新历 ${periods.start}～${periods.end}；对比期新历 ${periods.previousStart}～${periods.previousEnd}` : undefined}>{lunarMonth ? `按农历月统计 · ${options.data?.lunarMonths.find(m => m.value === lunarMonth)?.label ?? lunarMonth}` : `按新历月统计 · ${month}`}</Typography.Text></div>
-          <div className="table-heading-actions"><Pagination size="small" current={page} pageSize={pageSize} total={list.data?.total ?? 0} showSizeChanger showQuickJumper pageSizeOptions={[20, 50, 100]} onChange={(next, size) => update({ page: String(size === pageSize ? next : 1), pageSize: String(size) })} /></div>
+          <div className="table-heading-actions"><Button size="small" icon={<DownloadOutlined />} loading={exporting} disabled={!list.data?.total || list.isFetching || list.isError} title="导出当前筛选和排序下的全部结果为 Excel" onClick={() => void exportKeywords()}>导出</Button><Pagination size="small" current={page} pageSize={pageSize} total={list.data?.total ?? 0} showSizeChanger showQuickJumper pageSizeOptions={[20, 50, 100]} onChange={(next, size) => update({ page: String(size === pageSize ? next : 1), pageSize: String(size) })} /></div>
         </div>
         <div className="products-table-scroll" ref={tableWrapperRef}>
           <Table<IndustryItem> rowKey="id" columns={columns} dataSource={list.data?.items ?? []} loading={list.isLoading || list.isFetching} size="small" scroll={{ x: 1900, y: tableScrollY }} pagination={false}

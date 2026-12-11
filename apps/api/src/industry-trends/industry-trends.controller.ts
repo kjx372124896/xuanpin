@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseIntPipe, Post, Query, Req, UploadedFiles, UseInterceptors } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, Param, ParseIntPipe, Post, Query, Req, StreamableFile, UploadedFiles, UseInterceptors } from "@nestjs/common";
 import { FilesInterceptor } from "@nestjs/platform-express";
 import { diskStorage } from "multer";
 import path from "node:path";
@@ -15,6 +15,14 @@ export class IndustryTrendsController {
   constructor(private readonly service: IndustryTrendsService, private readonly imports: IndustryImportService) {}
   @Get("options") options() { return this.service.options(); }
   @Get("keywords") keywords(@Query() query: IndustryQuery, @Req() req: AuthenticatedRequest) { return this.service.keywords(query, req.user.id); }
+  @Get("keywords/export") async exportKeywords(@Query() query: IndustryQuery, @Req() req: AuthenticatedRequest) {
+    const buffer = await this.service.exportKeywords(query, req.user.id);
+    const filename = `行业趋势_${query.lunarMonth ? "农历" : "新历"}_${query.lunarMonth || query.month || "全部"}.xlsx`;
+    return new StreamableFile(buffer, {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      disposition: `attachment; filename="industry-trends.xlsx"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    });
+  }
   @Get("opportunities") opportunities(@Query() query: IndustryQuery, @Req() req: AuthenticatedRequest) { return this.service.opportunities(query, req.user.id); }
   @Get("keywords/:id") detail(@Param("id", ParseIntPipe) id: number, @Query() q: IndustryQuery) { return this.service.detail(id, q); }
   @Post("keywords/:id/favorite") favorite(@Param("id", ParseIntPipe) id: number, @Body() body: { enabled: boolean }, @Req() req: AuthenticatedRequest) {
