@@ -11,7 +11,7 @@ import { api, errorMessage } from "../api";
 import { DouyinCategoriesPanel } from "../components/DouyinCategoriesPanel";
 import {
   CATEGORY_LEVELS, childImportBranches, getLevelImportProgress, grandchildImportBranches,
-  hasIncompleteImport, parentImportBranches,
+  hasIncompleteImport, isImportWeekComplete, parentImportBranches,
   type LevelImportProgress,
 } from "./category-import-progress";
 
@@ -25,15 +25,6 @@ interface WeekCount {
   daysWithData?: number;
   recordCount?: number;
 }
-interface WeekProgress {
-  weekStart: string;
-  imported: number;
-  total: number;
-  recordCount: number;
-  partial?: number;
-  daysWithData?: number;
-  totalDays?: number;
-}
 interface CategoryChild {
   id: string;
   categoryLevel1: string;
@@ -44,7 +35,6 @@ interface CategoryChild {
   ownerName: string | null;
   inherited: boolean;
   weekCounts: WeekCount[];
-  weekProgress: WeekProgress[];
   totalGrandchildren: number;
   grandchildren: CategoryGrandchild[];
 }
@@ -68,7 +58,6 @@ interface CategoryParent {
   ownerUserId: string | null;
   ownerName: string | null;
   weekCounts: WeekCount[];
-  weekProgress: WeekProgress[];
   children: CategoryChild[];
 }
 interface EmployeeOption {
@@ -94,8 +83,7 @@ interface CategoryTableRow {
   ownerUserId: string | null;
   ownerName: string | null;
   inherited: boolean;
-  weekCounts?: WeekCount[];
-  weekProgress?: WeekProgress[];
+  weekCounts: WeekCount[];
   totalChildren?: number;
   children?: CategoryTableRow[];
 }
@@ -215,7 +203,6 @@ export function CategoriesPage() {
           ownerName: child.ownerName,
           inherited: child.inherited,
           weekCounts: child.weekCounts,
-          weekProgress: child.weekProgress,
           totalChildren: child.grandchildren.filter((grandchild) => grandchild.categoryLevel3 !== "无三级类目").length,
           children: grandchildren,
         }];
@@ -240,8 +227,7 @@ export function CategoriesPage() {
         ownerUserId: parent.ownerUserId,
         ownerName: parent.ownerName,
         inherited: false,
-        weekProgress: parent.weekProgress,
-        totalChildren: parent.weekProgress[0]?.total ?? 0,
+        weekCounts: parent.weekCounts,
         children: childRows,
       }];
     });
@@ -298,38 +284,16 @@ export function CategoriesPage() {
   }
 
   function renderWeekCell(row: CategoryTableRow, period: WeekPeriod) {
-    if (row.level !== 3) {
-      const progress = row.weekProgress?.find((item) => item.weekStart === period.weekStart);
-      if (!progress) return <Typography.Text type="secondary">—</Typography.Text>;
-      if (progress.total > 0) {
-        if (isSearchTab) {
-          const partial = progress.partial ?? 0;
-          const color = progress.imported === progress.total ? "success" : progress.imported > 0 || partial > 0 ? "warning" : "error";
-          return (
-            <Tooltip title={`完整 ${progress.imported}/${progress.total} 个三级数据分支；部分完成 ${partial} 个；共 ${progress.recordCount} 条搜索记录。`}>
-              <Tag color={color}>{progress.imported}/{progress.total}</Tag>
-            </Tooltip>
-          );
-        }
-        const color = progress.imported === progress.total ? "success" : progress.imported > 0 ? "warning" : "error";
-        return (
-          <Tooltip title={`已导入 ${progress.imported}/${progress.total} 个三级数据分支，共 ${progress.recordCount} 条商品记录`}>
-            <Tag color={color}>{progress.imported}/{progress.total}</Tag>
-          </Tooltip>
-        );
-      }
-    }
-
-    const week = row.weekCounts?.find((item) => item.weekStart === period.weekStart);
-    if (isSearchTab) {
-      const days = week?.daysWithData ?? week?.count ?? 0;
-      const color = days === 7 ? "success" : days > 0 ? "warning" : "error";
-      return <Tooltip title={`该周 ${days}/7 天有搜索词记录，共 ${week?.recordCount ?? 0} 条`}><Tag color={color}>{days}/7天</Tag></Tooltip>;
-    }
-    const count = week?.count ?? 0;
-    return count > 0
-      ? <Tooltip title={`该周有 ${count} 条商品上榜历史记录`}><Tag color="success">{count} 条</Tag></Tooltip>
-      : <Tag>缺失</Tag>;
+    const week = row.weekCounts.find((item) => item.weekStart === period.weekStart);
+    const complete = isImportWeekComplete(week, isSearchTab);
+    const detail = isSearchTab
+      ? `当前类目该周 ${week?.daysWithData ?? week?.count ?? 0}/7 天有${searchTermType}记录，共 ${week?.recordCount ?? 0} 条；7天均有记录才算已完成。`
+      : `当前类目该周直接导入 ${week?.count ?? 0} 条商品上榜历史记录。`;
+    return (
+      <Tooltip title={detail}>
+        <Tag color={complete ? "success" : "error"}>{complete ? "已完成" : "未完成"}</Tag>
+      </Tooltip>
+    );
   }
 
   const columns = useMemo<ColumnsType<CategoryTableRow>>(() => {
@@ -410,7 +374,7 @@ export function CategoriesPage() {
       ...column,
       width: typeof column.width === "number" ? Math.round(column.width * 2 / 3) : column.width,
     }));
-  }, [overview, employeeOptions, isAdmin, ownerMutation.isPending, isSearchTab]);
+  }, [overview, employeeOptions, isAdmin, ownerMutation.isPending, isSearchTab, searchTermType]);
 
   const parentOptions = (overview?.categories ?? []).map((item) => ({
     value: item.categoryLevel1,
@@ -506,18 +470,10 @@ export function CategoriesPage() {
         <div className="category-legend">
           <span>一级：无二级＋无三级数据；二级：实际二级下的无三级数据；三级：实际三级数据</span>
           <span>各级独立判断，— 表示该行不涉及此层级或暂无该层级类目</span>
-          {isSearchTab ? <>
-            <span><Tag color="success">7/7天</Tag> 该周每天均有搜索词记录</span>
-            <span><Tag color="warning">1～6/7天</Tag> 该周数据不完整</span>
-            <span><Tag color="error">0/7天</Tag> 该周没有搜索词记录</span>
-            <span><Tag>继承</Tag> 三级类目优先继承二级负责人，二级再继承一级</span>
-          </> : <>
-            <span><Tag color="success">已完成</Tag> 最近12周均有导入记录</span>
-            <span><Tag color="error">未完成</Tag> 至少有一个周期缺失</span>
-            <span><Tag color="success">已导入</Tag> 有商品记录</span>
-            <span><Tag>缺失</Tag> 该周没有入库记录</span>
-            <span><Tag color="warning">部分完成</Tag> 周进度汇总中仍有数据分支缺失</span>
-          </>}
+          <span>周进度仅统计当前类目的直接导入数据，展开或收起不影响状态</span>
+          <span><Tag color="success">已完成</Tag> {isSearchTab ? `该周7天均有${searchTermType}记录` : "该周有直接导入记录"}</span>
+          <span><Tag color="error">未完成</Tag> {isSearchTab ? "该周至少一天缺少记录" : "该周没有直接导入记录"}</span>
+          <span><Tag>继承</Tag> 三级类目优先继承二级负责人，二级再继承一级</span>
         </div>
       </Card>
 

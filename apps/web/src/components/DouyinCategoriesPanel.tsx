@@ -76,7 +76,7 @@ export function DouyinCategoriesPanel() {
       key: period.weekStart, width: 72, align: "center" as const,
       render: (_: unknown, row: DouyinCategoryRow) => {
         const count = row.weekCounts.find((week) => week.weekStart === period.weekStart)?.count ?? 0;
-        return count ? <Tooltip title={`该类目直接导入 ${count} 条抖音商品上榜记录`}><Tag color="success">{count} 条</Tag></Tooltip> : <Tag>缺失</Tag>;
+        return <Tooltip title={`该类目该周直接导入 ${count} 条抖音商品上榜记录`}><Tag color={count > 0 ? "success" : "error"}>{count > 0 ? "已完成" : "未完成"}</Tag></Tooltip>;
       },
     })),
     ...(isAdmin ? [{ title: "操作", key: "actions", width: 80, fixed: "right" as const, render: (_: unknown, row: DouyinCategoryRow) => <Button type="link" size="small" onClick={() => openCreate(row.id)}>新增下级</Button> }] : []),
@@ -109,8 +109,8 @@ export function DouyinCategoriesPanel() {
         locale={{ emptyText: <Empty description={overview.isError ? "加载失败，请重试" : mineOnly ? "暂时没有分配给你的抖音类目" : incompleteOnly ? "所有抖音类目最近12周均已完成导入" : "暂无抖音类目，可新增或导入抖音短视频榜数据"} /> }} />
       <div className="category-legend">
         <span>各级独立统计直接导入数据，下级记录不会计入上级；同周不同榜单范围按入库记录统计。</span>
-        <span><Tag color="success">已完成</Tag> 最近12个完整周均有记录</span>
-        <span><Tag>缺失</Tag> 该周没有该类目的直接导入记录</span>
+        <span><Tag color="success">已完成</Tag> 该周有该类目的直接导入记录</span>
+        <span><Tag color="error">未完成</Tag> 该周没有该类目的直接导入记录</span>
         <span><Tag>继承</Tag> 未单独分配时继承最近上级负责人</span>
       </div>
     </Card>

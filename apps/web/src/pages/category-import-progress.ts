@@ -33,6 +33,10 @@ const NO_SECOND = "无二级类目";
 const NO_THIRD = "无三级类目";
 export const CATEGORY_LEVELS = [1, 2, 3] as const;
 
+export function isImportWeekComplete(week: ImportWeekCount | undefined, isSearch: boolean): boolean {
+  return isSearch ? (week?.daysWithData ?? week?.count ?? 0) === 7 : (week?.count ?? 0) > 0;
+}
+
 export function parentImportBranches(parent: { weekCounts: ImportWeekCount[]; children: ImportChild[] }): ImportBranches {
   const children = parent.children.filter((child) => child.categoryLevel2 !== NO_SECOND);
   return {
@@ -69,7 +73,7 @@ export function getLevelImportProgress(
     const levelBranches = branches[level] ?? [];
     if (!levelBranches.length) continue;
     const completedByBranch = levelBranches.map((weeks) => new Set(weeks
-      .filter((week) => periodKeys.has(week.weekStart) && (isSearch ? (week.daysWithData ?? week.count) === 7 : week.count > 0))
+      .filter((week) => periodKeys.has(week.weekStart) && isImportWeekComplete(week, isSearch))
       .map((week) => week.weekStart)));
     const completedWeeks = [...periodKeys].filter((key) => completedByBranch.every((weeks) => weeks.has(key))).length;
     const imported = completedByBranch.filter((weeks) => periodKeys.size > 0 && weeks.size === periodKeys.size).length;

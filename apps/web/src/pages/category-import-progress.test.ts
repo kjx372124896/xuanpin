@@ -2,13 +2,42 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   childImportBranches, getLevelImportProgress, grandchildImportBranches, hasIncompleteImport,
-  parentImportBranches, type ImportWeekCount,
+  isImportWeekComplete, parentImportBranches, type ImportWeekCount,
 } from "./category-import-progress";
 
 const periods = Array.from({ length: 12 }, (_, index) => ({
   weekStart: new Date(Date.UTC(2026, 7, 31 + index * 7)).toISOString().slice(0, 10),
 }));
 const weeks = (count: number): ImportWeekCount[] => periods.map((period) => ({ ...period, count }));
+
+test("周状态只看当前类目，父子类目完成情况互不代替", () => {
+  const child = { categoryLevel2: "杯子", weekCounts: weeks(0), grandchildren: [
+    { categoryLevel3: "水杯", weekCounts: weeks(8) },
+  ] };
+  const parent = { weekCounts: weeks(0), children: [child] };
+  const grandchild = child.grandchildren[0];
+  assert.equal(isImportWeekComplete(parent.weekCounts[0], false), false);
+  assert.equal(isImportWeekComplete(child.weekCounts[0], false), false);
+  assert.equal(isImportWeekComplete(grandchild.weekCounts[0], false), true);
+
+  parent.weekCounts = weeks(1);
+  grandchild.weekCounts = weeks(0);
+  assert.equal(isImportWeekComplete(parent.weekCounts[0], false), true);
+  assert.equal(isImportWeekComplete(child.weekCounts[0], false), false);
+  assert.equal(isImportWeekComplete(grandchild.weekCounts[0], false), false);
+  assert.equal(isImportWeekComplete(undefined, false), false);
+});
+
+test("搜索周状态需完整覆盖7天，部分数据与缺失均为未完成", () => {
+  const weekStart = periods[0].weekStart;
+  assert.equal(isImportWeekComplete({ weekStart, count: 100, daysWithData: 7 }, true), true);
+  for (const daysWithData of [0, 1, 6]) {
+    assert.equal(isImportWeekComplete({ weekStart, count: 100, daysWithData }, true), false);
+  }
+  assert.equal(isImportWeekComplete({ weekStart, count: 7 }, true), true);
+  assert.equal(isImportWeekComplete({ weekStart, count: 6 }, true), false);
+  assert.equal(isImportWeekComplete(undefined, true), false);
+});
 
 test("一级直接导入完成不受实际二级和三级缺失影响，无层级占位项不计为下级类目", () => {
   const parent = {
