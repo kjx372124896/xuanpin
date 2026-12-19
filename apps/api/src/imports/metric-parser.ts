@@ -85,6 +85,10 @@ export function parseWeekPeriod(value: unknown): { start: Date; end: Date; raw: 
   return { start, end, raw };
 }
 
+export function isSevenDayPeriod(start: Date, end: Date): boolean {
+  return end.getTime() - start.getTime() === 6 * 86400000;
+}
+
 export function parseExportTime(value: unknown): Date | null {
   if (value instanceof Date && !Number.isNaN(value.getTime())) return value;
   if (value === null || value === undefined || String(value).trim() === "") return null;

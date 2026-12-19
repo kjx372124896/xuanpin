@@ -1,4 +1,10 @@
+export function utcWeekStart(date: Date): Date {
+  const daysSinceMonday = (date.getUTCDay() + 6) % 7;
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() - daysSinceMonday));
+}
+
 export function latestCompletedWeekStart(now = new Date()): Date {
-  const daysSinceMonday = (now.getUTCDay() + 6) % 7;
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - daysSinceMonday - 7));
+  const start = utcWeekStart(now);
+  start.setUTCDate(start.getUTCDate() - 7);
+  return start;
 }

@@ -42,7 +42,7 @@ for (const productCount of [18_292, 32_768]) {
       $transaction: async (operations: Promise<unknown>[]) => Promise.all(operations),
     } as never);
     try {
-      await writeFile(storagePath, JSON.stringify({ version: 1, rows }));
+      await writeFile(storagePath, JSON.stringify({ version: 2, rows }));
       await (service as unknown as { processBatch(id: string): Promise<void> }).processBatch("batch");
       assert.equal(batchUpdates.at(-1)?.status, "COMPLETED", String(batchUpdates.at(-1)?.errorSummary));
       assert.equal(batchUpdates.at(-1)?.importedRows, productCount);

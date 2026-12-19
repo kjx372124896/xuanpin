@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs";
 import { readFile } from "node:fs/promises";
 import { strFromU8, strToU8, zipSync } from "fflate";
-import { parseCategoryName, parseExportTime, parseMetric, parseWeekPeriod } from "./metric-parser";
+import { isSevenDayPeriod, parseCategoryName, parseExportTime, parseMetric, parseWeekPeriod } from "./metric-parser";
 import { assertWorkbookLimits, readBoundedArchive } from "./workbook-limits";
 
 export type ImportBoardType = "NEW_PRODUCT_TRAFFIC" | "TRANSACTION_GROWTH";
@@ -128,6 +128,7 @@ export async function parseImportWorkbook(filePath: string): Promise<ImportParse
   const errors: ImportParseResult["errors"] = [];
   let rowCount = 0;
   const sourceNames = new Set<string>();
+  const hasDimensionColumn = columns.has("维度");
 
   for (let rowNo = 2; rowNo <= worksheet.rowCount; rowNo += 1) {
     const row = worksheet.getRow(rowNo);
@@ -137,6 +138,7 @@ export async function parseImportWorkbook(filePath: string): Promise<ImportParse
     rowCount += 1;
 
     const period = parseWeekPeriod(cellText(read(row, "日期范围")));
+    const dimension = cellText(read(row, "维度")).trim();
     const categoryRaw = cellText(read(row, "类目名称"));
     const category = parseCategoryName(categoryRaw);
     const categoryName = category?.raw ?? "";
@@ -152,7 +154,11 @@ export async function parseImportWorkbook(filePath: string): Promise<ImportParse
     const problems: string[] = [];
     if (!productId) problems.push("商品ID为空");
     if (!productName) problems.push("商品名称为空");
+    if (hasDimensionColumn && dimension !== "周") {
+      problems.push(`商品榜单仅允许周维度，当前维度为${dimension ? `「${dimension}」` : "空"}`);
+    }
     if (!period) problems.push("日期范围格式错误");
+    else if (!isSevenDayPeriod(period.start, period.end)) problems.push("周周期的日期范围必须覆盖连续 7 天（含起止日期）");
     if (!category) problems.push(categoryRaw ? "类目格式错误：最多支持三级，且各级名称不能为空" : "类目名称为空或一级类目无法识别");
     if (!visitor.valid) problems.push(`访客数无法解析：${visitor.raw ?? "空值"}`);
     if (!buyer.valid) problems.push(`支付买家数无法解析：${buyer.raw ?? "空值"}`);

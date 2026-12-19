@@ -330,22 +330,26 @@ test("默认日期接口不等待完整筛选选项，日期与无日期列表�
   }
 });
 
-test("筛选选项在数据库去重，并发合并且复用短缓存", async () => {
+test("筛选选项按搜索词类型和榜单返回各类目的周周期，并复用短缓存", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-03T12:00:00Z") });
   let optionQueries = 0;
   let aggregateCalls = 0;
+  const path = { categoryLevel1: "厨房用品", categoryLevel2: "无二级类目", categoryLevel3: "无三级类目" };
   const prisma = {
     $queryRaw: async (query: RawQuery) => {
       optionQueries += 1;
-      assert.match(query.sql, /SELECT DISTINCT/);
-      return ["核心词", "搜索词"].map((searchTermType) => ({
-        categoryName: "厨房用品", categoryLevel1: "厨房用品", categoryLevel2: "无二级类目", categoryLevel3: "无三级类目",
-        searchTermType, boardType: "NEW_PRODUCT_TRAFFIC",
-      }));
+      assert.match(query.sql, /MAX\("统计日期"\) FILTER \(WHERE "统计维度" = '日'\)/);
+      assert.match(query.sql, /GROUP BY .*"搜索词类型", "搜索榜单类型"/);
+      return [
+        { ...path, categoryName: "厨房用品", searchTermType: "核心词", boardType: "热搜榜", latestDate: new Date("2026-10-25") },
+        { ...path, categoryName: "厨房用品", searchTermType: "搜索词", boardType: "热搜榜", latestDate: new Date("2026-11-01") },
+        { ...path, categoryName: "厨房用品", searchTermType: "搜索词", boardType: "飙升榜", latestDate: new Date("2026-10-28") },
+      ];
     },
     searchTermHistory: {
       aggregate: async () => {
         aggregateCalls += 1;
-        return { _max: { searchDate: new Date("2026-10-31T00:00:00.000Z") } };
+        return { _max: { searchDate: new Date("2026-11-01") } };
       },
     },
   };
@@ -356,10 +360,16 @@ test("筛选选项在数据库去重，并发合并且复用短缓存", async ()
   assert.deepEqual(first, second);
   assert.deepEqual(second, third);
   assert.deepEqual(first.categories, ["厨房用品"]);
-  assert.deepEqual(first.categoryLevels, [{ categoryLevel1: "厨房用品", categoryLevel2: "无二级类目", categoryLevel3: "无三级类目" }]);
+  assert.deepEqual(first.categoryLevels, [path]);
+  assert.deepEqual(first.categoryPeriods, [
+    { ...path, searchTermType: "核心词", boardType: "热搜榜", weekStart: "2026-10-19", weekEnd: "2026-10-25", latestDate: "2026-10-25" },
+    { ...path, searchTermType: "搜索词", boardType: "热搜榜", weekStart: "2026-10-26", weekEnd: "2026-11-01", latestDate: "2026-11-01" },
+    { ...path, searchTermType: "搜索词", boardType: "飙升榜", weekStart: "2026-10-26", weekEnd: "2026-11-01", latestDate: "2026-10-28" },
+  ]);
   assert.deepEqual(first.searchTermTypes, ["搜索词", "核心词"]);
-  assert.deepEqual(first.boardTypes, ["NEW_PRODUCT_TRAFFIC"]);
-  assert.equal(first.latestDate, "2026-10-31");
+  assert.deepEqual(first.boardTypes, ["热搜榜", "飙升榜"]);
+  assert.equal(first.latestDate, "2026-11-01");
+  assert.equal(first.latestWeekStart, "2026-10-26");
   assert.equal(optionQueries, 1);
   assert.equal(aggregateCalls, 1);
 });

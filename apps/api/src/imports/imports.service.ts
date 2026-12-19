@@ -16,11 +16,13 @@ import { getPerformanceConfig } from "../common/performance-config";
 import { parseWorkbookFile } from "./workbook-worker";
 import { MAX_BATCH_ROWS } from "./workbook-limits";
 import { normalizeImportFilename } from "./import-filename";
-import { parseCategoryName, NO_THIRD_LEVEL_CATEGORY } from "./metric-parser";
+import { isSevenDayPeriod, parseCategoryName, NO_THIRD_LEVEL_CATEGORY } from "./metric-parser";
 
 type UploadedFile = Express.Multer.File;
 type RowWithFile = { row: ParsedImportRow; fileId: string; fileName: string };
 type SearchRowWithFile = { row: ParsedSearchImportRow; fileId: string; fileName: string };
+const PRODUCT_PREVIEW_VERSION = 2;
+const PRODUCT_PREVIEW_SUFFIX = ".preview.json";
 
 function sha256(buffer: Buffer) { return createHash("sha256").update(buffer).digest("hex"); }
 function dayKey(date: Date) { return date.toISOString().slice(0, 10); }
@@ -83,12 +85,16 @@ function parseProductImportFileMeta(value: string | null) {
   }
 }
 
-export async function readProductPreviewRows(storagePath: string): Promise<ParsedImportRow[]> {
+export async function readProductPreviewRows(storagePath: string): Promise<ParsedImportRow[] | null> {
   const artifact = JSON.parse(await readFile(storagePath, "utf8")) as { version?: number; rows?: Array<Record<string, unknown>> };
-  if (artifact.version !== 1 || !Array.isArray(artifact.rows)) {
+  if (artifact.version === 1) return null;
+  if (artifact.version !== PRODUCT_PREVIEW_VERSION || !Array.isArray(artifact.rows)) {
     throw new Error("商品榜单预览归并文件格式无效，请重新上传并预览。");
   }
   return artifact.rows.map((row) => {
+    const weekStart = new Date(String(row.weekStart));
+    const weekEnd = new Date(String(row.weekEnd));
+    if (!isSevenDayPeriod(weekStart, weekEnd)) throw new Error("商品榜单预览包含非周周期，请重新上传并预览。");
     const category = typeof row.categoryLevel3 === "string" ? null : parseCategoryName(row.categoryName);
     return {
       ...row,
@@ -99,8 +105,8 @@ export async function readProductPreviewRows(storagePath: string): Promise<Parse
       } : {
         categoryLevel3: typeof row.categoryLevel3 === "string" ? row.categoryLevel3 : NO_THIRD_LEVEL_CATEGORY,
       }),
-      weekStart: new Date(String(row.weekStart)),
-      weekEnd: new Date(String(row.weekEnd)),
+      weekStart,
+      weekEnd,
       exportTime: row.exportTime ? new Date(String(row.exportTime)) : null,
     };
   }) as unknown as ParsedImportRow[];
@@ -453,7 +459,7 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
       }
       const previous = seenHashes.has(hash) || Boolean(await this.prisma.importFile.findFirst({ where: { sha256: hash, status: "COMPLETED" }, select: { id: true } }));
       seenHashes.add(hash);
-      const status: ImportFileStatus = parseError ? "FAILED" : previous ? "DUPLICATE" : "PREVIEW";
+      const status: ImportFileStatus = parsed?.rows.length ? (previous ? "DUPLICATE" : "PREVIEW") : "FAILED";
       const rowCount = parsed?.rowCount ?? 0;
       const rowErrors = parsed?.errors ?? [];
       totalRows += rowCount;
@@ -468,7 +474,7 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
           errorsJson: JSON.stringify({ parseError, errors: rowErrors.slice(0, 200) }),
         },
       });
-      if (parsed && !previous) {
+      if (parsed && status === "PREVIEW") {
         for (const row of parsed.rows) candidates.push({ row, fileId: record.id, fileName: file.originalname });
       }
       fileItems.push({
@@ -489,8 +495,8 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
       const duplicateRows = deduplicated.duplicateCountsByFile.get(item.id) ?? 0;
       const retainedRows = item.status === "PREVIEW" ? rowsByFile.get(item.id) ?? [] : [];
       if (item.status === "PREVIEW") {
-        const previewPath = `${item.originalPath}.preview.json`;
-        await writeFile(previewPath, JSON.stringify({ version: 1, rows: retainedRows }), "utf8");
+        const previewPath = `${item.originalPath}${PRODUCT_PREVIEW_SUFFIX}`;
+        await writeFile(previewPath, JSON.stringify({ version: PRODUCT_PREVIEW_VERSION, rows: retainedRows }), "utf8");
         await this.prisma.importFile.update({
           where: { id: item.id },
           data: {
@@ -901,6 +907,7 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
 
       let allRows: RowWithFile[] = [];
       const fileErrors = new Map<string, Array<{ row: number; productId?: string; message: string }>>();
+      const fileParseErrors = new Map<string, string>();
       const fileValidCounts = new Map<string, number>();
       const fileErrorCounts = new Map<string, number>();
       const fileDuplicateCounts = new Map<string, number>();
@@ -909,24 +916,35 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
 
       for (const file of batch.files) {
         if (file.status === "DUPLICATE") { duplicateRows += file.rowCount; continue; }
+        if (file.status === "FAILED") { errorRows += file.errorCount; continue; }
         if (file.status !== "PREVIEW") continue;
         await this.prisma.importFile.update({ where: { id: file.id }, data: { status: "PROCESSING" } });
+        const fileName = normalizeImportFilename(file.originalName);
+        const hasPreview = file.storagePath.endsWith(PRODUCT_PREVIEW_SUFFIX);
         let rows: ParsedImportRow[];
         let errors: Array<{ row: number; productId?: string; message: string }>;
         let storedDuplicateRows = 0;
-        let fileErrorCount = 0;
-        if (file.storagePath.endsWith(".preview.json")) {
-          rows = await readProductPreviewRows(file.storagePath);
-          const meta = parseProductImportFileMeta(file.errorsJson);
+        let fileErrorCount = file.errorCount;
+        const meta = parseProductImportFileMeta(file.errorsJson);
+        try {
+          const savedRows = hasPreview ? await readProductPreviewRows(file.storagePath) : null;
+          if (savedRows !== null) {
+            rows = savedRows;
+            errors = meta.errors;
+            storedDuplicateRows = meta.duplicateRows;
+          } else {
+            // 旧版预览未保存维度，需读取原 Excel 重新校验并参与批次去重。
+            const sourcePath = hasPreview ? file.storagePath.slice(0, -PRODUCT_PREVIEW_SUFFIX.length) : file.storagePath;
+            const parsed = await parseWorkbookFile(sourcePath, "product");
+            rows = parsed.rows;
+            errors = parsed.errors;
+            fileErrorCount = errors.length;
+          }
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "Excel 解析失败。";
+          fileParseErrors.set(file.id, `「${fileName}」校验失败，请重新上传并预览。${reason}`);
+          rows = [];
           errors = meta.errors;
-          storedDuplicateRows = meta.duplicateRows;
-          fileErrorCount = file.errorCount;
-        } else {
-          // Backward compatibility for batches previewed before pre-deduplication was introduced.
-          const parsed = await parseWorkbookFile(file.storagePath, "product");
-          rows = parsed.rows;
-          errors = parsed.errors;
-          fileErrorCount = parsed.errors.length;
         }
         fileErrors.set(file.id, errors);
         fileErrorCounts.set(file.id, fileErrorCount);
@@ -934,11 +952,10 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
         errorRows += fileErrorCount;
         duplicateRows += storedDuplicateRows;
         if (allRows.length + rows.length > MAX_BATCH_ROWS) throw new Error("单批不能超过25万行，请分批上传。");
-        for (const row of rows) allRows.push({ row, fileId: file.id, fileName: normalizeImportFilename(file.originalName) });
+        for (const row of rows) allRows.push({ row, fileId: file.id, fileName });
       }
 
-      // Sidecar rows are already deduplicated in preview. This second pass only
-      // affects legacy queued batches that still point to their original XLSX files.
+      // 新版预览已归并；从原 Excel 重新读取的旧批次仍需整批去重。
       const batchDeduplication = deduplicateProductImportRows(allRows);
       allRows = batchDeduplication.rows;
       duplicateRows += batchDeduplication.duplicateRows;
@@ -1140,15 +1157,16 @@ export class ImportsService implements OnModuleInit, OnModuleDestroy {
           status: validCount || duplicateCount ? "COMPLETED" : "FAILED",
           importedCount: fileImportedCounts.get(file.id) ?? 0,
           errorCount: fileErrorCounts.get(file.id) ?? errors.length,
-          errorsJson: JSON.stringify({ parseError: null, errors: errors.slice(0, 200), duplicateRows: duplicateCount }),
+          errorsJson: JSON.stringify({ parseError: fileParseErrors.get(file.id) ?? null, errors: errors.slice(0, 200), duplicateRows: duplicateCount }),
         } });
       }
 
       const importedRows = createdHistories + updatedHistories;
+      const fileErrorSummary = fileParseErrors.values().next().value;
       await this.prisma.importBatch.update({ where: { id: batchId }, data: {
         status: importedRows || duplicateRows ? "COMPLETED" : "FAILED",
         importedRows, duplicateRows, errorRows, newProducts, createdHistories, updatedHistories,
-        errorSummary: errorRows ? `有 ${errorRows} 行数据未通过校验，详情请查看各文件错误明细。` : null,
+        errorSummary: fileErrorSummary ?? (errorRows ? `有 ${errorRows} 行数据未通过校验，详情请查看各文件错误明细。` : null),
         completedAt: new Date(),
       } });
     } catch (error) {

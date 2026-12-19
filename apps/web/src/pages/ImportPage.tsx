@@ -19,7 +19,7 @@ interface PreviewFile {
 }
 interface PreviewRow { boardType: "NEW_PRODUCT_TRAFFIC" | "TRANSACTION_GROWTH"; productId: string; productName: string; categoryName: string; categoryLevel1: string; categoryLevel2: string; categoryLevel3: string; weekStart: string; weekEnd: string; rank: number | null; visitor: { raw: string | null; min: number | null; max: number | null; median: number | null }; buyer: { raw: string | null; min: number | null; max: number | null; median: number | null } }
 interface PreviewResult { batchId: string; status: string; totalFiles: number; totalRows: number; validRows: number; duplicateRows: number; errorRows: number; duplicateFiles: number; files: PreviewFile[]; previewRows: PreviewRow[] }
-interface ImportBatch { id: string; status: string; totalFiles: number; totalRows: number; importedRows: number; duplicateRows: number; errorRows: number; newProducts: number; createdHistories: number; updatedHistories: number; createdAt: string; completedAt: string | null; files: Array<{ id: string; originalName: string; boardType: "NEW_PRODUCT_TRAFFIC" | "TRANSACTION_GROWTH" | null; status: string; rowCount: number; importedCount: number; errorCount: number; errorsJson?: string | null }> }
+interface ImportBatch { id: string; status: string; totalFiles: number; totalRows: number; importedRows: number; duplicateRows: number; errorRows: number; newProducts: number; createdHistories: number; updatedHistories: number; errorSummary?: string | null; createdAt: string; completedAt: string | null; files: Array<{ id: string; originalName: string; boardType: "NEW_PRODUCT_TRAFFIC" | "TRANSACTION_GROWTH" | null; status: string; rowCount: number; importedCount: number; errorCount: number; errorsJson?: string | null }> }
 
 const statusMap: Record<string, { label: string; color: string }> = {
   PREVIEW: { label: "待确认", color: "blue" }, QUEUED: { label: "排队中", color: "processing" },
@@ -78,7 +78,8 @@ function ProductImportPanel() {
     try {
       const result = (await api.post<PreviewResult>("/imports/preview", formData, { timeout: 720_000 })).data;
       setPreview(result); setBatchId(result.batchId);
-      message.success(`解析完成：${result.validRows.toLocaleString()} 行去重后有效数据`);
+      if (result.validRows) message.success(`解析完成：${result.validRows.toLocaleString()} 行去重后有效数据`);
+      else message.warning("当前批次没有可导入的数据，请查看预览结果。");
     } catch (error) { message.error(errorMessage(error)); }
     finally { setUploading(false); }
   }
@@ -134,7 +135,7 @@ function ProductImportPanel() {
       <div className="page-heading-row"><div><div className="eyebrow">DATA INGESTION</div><Typography.Title level={2}>数据导入</Typography.Title><Typography.Text type="secondary">支持批量导入生意参谋原始明细或合并结果工作簿，导入前先预览和校验。</Typography.Text></div><Button icon={<ReloadOutlined />} onClick={() => void batchesQuery.refetch()}>刷新记录</Button></div>
 
       <Card className="upload-card" bordered={false}>
-        <div className="section-heading"><div><Typography.Title level={4}>上传榜单文件</Typography.Title><Typography.Text type="secondary">支持同时选择多份 .xlsx 文件，单文件最大 50 MB，最多 400 份。</Typography.Text></div><Tag color="blue">Excel .xlsx</Tag></div>
+        <div className="section-heading"><div><Typography.Title level={4}>上传榜单文件</Typography.Title><Typography.Text type="secondary">仅支持按周导出的商品榜单，每个周期须包含连续 7 天。单文件最大 50 MB，最多 400 份。</Typography.Text></div><Tag color="blue">Excel .xlsx</Tag></div>
         <Upload.Dragger accept=".xlsx" multiple directory fileList={fileList} beforeUpload={() => false} onChange={({ fileList: next }) => setFileList(next.filter((file) => !file.name.startsWith("~$")))} onRemove={(file) => { setFileList((current) => current.filter((item) => item.uid !== file.uid)); return true; }}>
           <p className="upload-drag-icon"><CloudUploadOutlined /></p><p className="ant-upload-text">点击选择文件，或将 Excel 文件拖拽到这里</p><p className="ant-upload-hint">可以多选 Excel 文件或直接选择整个文件夹；也可以上传合并结果工作簿。</p>
         </Upload.Dragger>
@@ -152,11 +153,12 @@ function ProductImportPanel() {
         {preview.previewRows.length > 0 && <><div className="subsection-heading">去重后数据样例（最多展示 20 行）</div><Table rowKey={(row) => `${row.boardType}-${row.productId}-${row.weekStart}-${row.categoryName}`} columns={previewColumns} dataSource={preview.previewRows} pagination={false} size="small" scroll={{ x: 1000 }} /></>}
         <div className="upload-actions"><div>{currentBatch?.status === "QUEUED" || currentBatch?.status === "PROCESSING" ? <Space><Progress type="circle" percent={currentBatch.status === "QUEUED" ? 10 : 65} size={28} showInfo={false} /><Typography.Text>正在后台导入，请勿关闭页面</Typography.Text></Space> : currentBatch?.status === "COMPLETED" ? <Typography.Text type="success"><CheckCircleOutlined /> 导入完成</Typography.Text> : <Typography.Text type="secondary">确认后才会写入商品和历史数据。</Typography.Text>}</div><Button type="primary" loading={confirming} disabled={!preview.validRows || Boolean(currentBatch && currentBatch.status !== "PREVIEW")} onClick={() => void confirmImport()}>确认导入 {preview.validRows.toLocaleString()} 行</Button></div>
         {currentBatch?.status === "COMPLETED" && <Alert type="success" showIcon message="本批次处理完成" description={`新增商品 ${currentBatch.newProducts} 件，新增历史 ${currentBatch.createdHistories} 条，更新历史 ${currentBatch.updatedHistories} 条，重复 ${currentBatch.duplicateRows} 条，异常 ${currentBatch.errorRows} 行。`} />}
-        {currentBatch?.status === "FAILED" && <Alert type="error" showIcon message="导入失败" description="请查看批次详情或重新上传文件。" />}
+        {currentBatch?.status === "FAILED" && <Alert type="error" showIcon message="导入失败" description={currentBatch.errorSummary || "请查看批次详情或重新上传文件。"} />}
       </Card>}
 
       {!preview && currentBatch && <Card className="table-card" bordered={false}>
         <div className="section-heading"><div><Typography.Title level={4}>批次详情</Typography.Title><Typography.Text type="secondary">批次编号：{currentBatch.id}</Typography.Text></div><StatusTag status={currentBatch.status} /></div>
+        {currentBatch.errorSummary && <Alert className="section-alert" type={currentBatch.status === "FAILED" ? "error" : "warning"} showIcon message={currentBatch.errorSummary} />}
         <div className="import-summary-grid"><div><span>文件数</span><strong>{currentBatch.totalFiles}</strong></div><div><span>读取数据行</span><strong>{currentBatch.totalRows.toLocaleString()}</strong></div><div><span>成功入库</span><strong>{currentBatch.importedRows.toLocaleString()}</strong></div><div><span>重复记录</span><strong>{currentBatch.duplicateRows.toLocaleString()}</strong></div><div><span>异常行</span><strong>{currentBatch.errorRows.toLocaleString()}</strong></div></div>
         <Table rowKey="id" size="small" dataSource={currentBatch.files} pagination={false} columns={[{ title: "文件名", dataIndex: "originalName", key: "name", ellipsis: true }, { title: "榜单类型", dataIndex: "boardType", key: "boardType", width: 110, render: (value: string | null) => boardTypeLabel(value) }, { title: "读取行数", dataIndex: "rowCount", key: "rows", width: 100 }, { title: "导入行数", dataIndex: "importedCount", key: "imported", width: 100 }, { title: "批次重复", key: "duplicateRows", width: 90, render: (_: unknown, row: ImportBatch["files"][number]) => fileDuplicateCount(row.errorsJson) }, { title: "异常行", dataIndex: "errorCount", key: "errors", width: 90 }, { title: "状态", dataIndex: "status", key: "status", width: 110, render: (value: string) => <StatusTag status={value} /> }]} />
         {batchErrors.length > 0 && <><div className="subsection-heading">错误行明细（最多显示每个文件前 200 行）</div><Table rowKey={(row) => `${row.fileName}-${row.row}`} size="small" pagination={{ pageSize: 10 }} dataSource={batchErrors} columns={[{ title: "文件", dataIndex: "fileName", key: "file", ellipsis: true }, { title: "行号", dataIndex: "row", key: "row", width: 70 }, { title: "商品ID", dataIndex: "productId", key: "id", width: 130 }, { title: "错误原因", dataIndex: "message", key: "message" }]} /></>}
@@ -180,6 +182,15 @@ function ProductImportPanel() {
   );
 }
 
+function ImportTabLabel({ name, period }: { name: string; period?: "周" | "日" }) {
+  return (
+    <span className="import-tab-label">
+      {period && <span className="import-tab-period">按{period}导入</span>}
+      <span className="import-tab-name">{name}</span>
+    </span>
+  );
+}
+
 export function ImportPage() {
   const [params, setParams] = useSearchParams();
   return (
@@ -188,10 +199,10 @@ export function ImportPage() {
         activeKey={params.get("tab") || "PRODUCT_BOARD"}
         onChange={tab => setParams({ tab })}
         items={[
-          { key: "PRODUCT_BOARD", label: "商品榜单", children: <ProductImportPanel /> },
-          { key: "SEARCH_BOARD", label: "搜索榜单", children: <SearchImportPanel /> },
-          { key: "DOUYIN_SHORT_VIDEO_BOARD", label: "抖音短视频榜", children: <DouyinImportPanel /> },
-          { key: "INDUSTRY", label: "行业趋势", children: <IndustryImportPanel /> },
+          { key: "PRODUCT_BOARD", label: <ImportTabLabel name="商品榜单" period="周" />, children: <ProductImportPanel /> },
+          { key: "SEARCH_BOARD", label: <ImportTabLabel name="搜索榜单" period="日" />, children: <SearchImportPanel /> },
+          { key: "DOUYIN_SHORT_VIDEO_BOARD", label: <ImportTabLabel name="抖音短视频榜" period="周" />, children: <DouyinImportPanel /> },
+          { key: "INDUSTRY", label: <ImportTabLabel name="行业趋势" />, children: <IndustryImportPanel /> },
         ]}
       />
     </div>

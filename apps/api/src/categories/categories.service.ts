@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { NO_SECOND_LEVEL_CATEGORY, NO_THIRD_LEVEL_CATEGORY } from "../imports/metric-parser";
-import { latestCompletedWeekStart } from "../common/completed-week";
+import { latestCompletedWeekStart, utcWeekStart } from "../common/completed-week";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
@@ -282,12 +282,7 @@ export class CategoriesService {
     });
     const counts = new Map<string, CountValue>();
     for (const item of grouped) {
-      const dayFromMonday = (item.searchDate.getUTCDay() + 6) % 7;
-      const weekStart = new Date(Date.UTC(
-        item.searchDate.getUTCFullYear(),
-        item.searchDate.getUTCMonth(),
-        item.searchDate.getUTCDate() - dayFromMonday,
-      ));
+      const weekStart = utcWeekStart(item.searchDate);
       const key = countKey(item.categoryLevel1, item.categoryLevel2, item.categoryLevel3, dateKey(weekStart));
       const current = counts.get(key) ?? { count: 0, daysWithData: 0, recordCount: 0 };
       current.daysWithData += 1;

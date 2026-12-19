@@ -8,6 +8,7 @@ import dayjs, { type Dayjs } from "dayjs";
 import { api, errorMessage } from "../api";
 import { useAuth } from "../auth/AuthContext";
 import { SearchTrendMetricFilterDropdown, defaultSearchTrendMetricFilters, type SearchTrendMetricFilters, type SearchTrendMetricPeriod } from "../components/SearchTrendMetricFilter";
+import { CategoryPeriodSelect, type CategoryLevel, type CategoryPeriod, type CategoryPeriodOptions } from "../components/CategoryPeriodSelect";
 
 interface SearchMetric {
   raw: string | null;
@@ -72,12 +73,24 @@ interface SearchTrendResult {
     currentEndDate: string;
   };
 }
+interface SearchCategoryPath {
+  categoryLevel1: string;
+  categoryLevel2: string;
+  categoryLevel3: string;
+}
+interface SearchCategoryPeriod extends SearchCategoryPath, CategoryPeriod {
+  latestDate: string;
+  searchTermType: string;
+  boardType: string;
+}
 interface SearchTrendOptions {
   categories: string[];
-  categoryLevels: Array<{ categoryLevel1: string; categoryLevel2: string; categoryLevel3: string }>;
+  categoryLevels: SearchCategoryPath[];
+  categoryPeriods?: SearchCategoryPeriod[];
   searchTermTypes: string[];
   boardTypes: string[];
   latestDate: string | null;
+  latestWeekStart?: string;
 }
 interface SearchFilters {
   startDate?: string;
@@ -278,16 +291,43 @@ export function SearchTrendsPage() {
     queryKey: ["searchTrendDefaults"],
     queryFn: async ({ signal }) => (await api.get<{ startDate: string; endDate: string }>("/search-trends/defaults", { signal })).data,
   });
-  const categoryOptions = useMemo(() => {
+  const categoryOptions = useMemo<CategoryPeriodOptions>(() => {
     const levels = optionsQuery.data?.categoryLevels ?? [];
     const selectedLevel1 = new Set(draft.categoryLevel1 ?? []);
     const selectedLevel2 = new Set(draft.categoryLevel2 ?? []);
+    const selectedTypes = new Set(draft.searchTermType ?? []);
+    const selectedBoards = new Set(draft.boardType ?? []);
+    const periodsByLevel: Record<CategoryLevel, Map<string, SearchCategoryPeriod>> = {
+      level1: new Map(), level2: new Map(), level3: new Map(),
+    };
+
+    const keepLatest = (level: CategoryLevel, name: string, period: SearchCategoryPeriod) => {
+      const periods = periodsByLevel[level];
+      const previous = periods.get(name);
+      if (!previous || period.latestDate > previous.latestDate) periods.set(name, period);
+    };
+    for (const period of optionsQuery.data?.categoryPeriods ?? []) {
+      if (selectedTypes.size && !selectedTypes.has(period.searchTermType)) continue;
+      if (selectedBoards.size && !selectedBoards.has(period.boardType)) continue;
+
+      keepLatest("level1", period.categoryLevel1, period);
+      if (!selectedLevel1.has(period.categoryLevel1)) continue;
+      keepLatest("level2", period.categoryLevel2, period);
+      if (selectedLevel2.has(period.categoryLevel2)) keepLatest("level3", period.categoryLevel3, period);
+    }
+
     return {
       level1: [...new Set(levels.map((item) => item.categoryLevel1))],
       level2: [...new Set(levels.filter((item) => selectedLevel1.has(item.categoryLevel1)).map((item) => item.categoryLevel2))],
       level3: [...new Set(levels.filter((item) => selectedLevel1.has(item.categoryLevel1) && selectedLevel2.has(item.categoryLevel2)).map((item) => item.categoryLevel3))],
+      latestWeekStart: optionsQuery.data?.latestWeekStart,
+      latestPeriods: {
+        level1: Object.fromEntries(periodsByLevel.level1),
+        level2: Object.fromEntries(periodsByLevel.level2),
+        level3: Object.fromEntries(periodsByLevel.level3),
+      },
     };
-  }, [optionsQuery.data?.categoryLevels, draft.categoryLevel1, draft.categoryLevel2]);
+  }, [optionsQuery.data, draft.categoryLevel1, draft.categoryLevel2, draft.searchTermType, draft.boardType]);
 
   useEffect(() => {
     if (defaultsQuery.isLoading || initialized) return;
@@ -549,49 +589,37 @@ export function SearchTrendsPage() {
         <div className="filter-grid search-trend-filter-grid">
           <div className="filter-field">
             <label htmlFor="search-category-level1">一级类目</label>
-            <Select
+            <CategoryPeriodSelect
               id="search-category-level1"
-              mode="multiple"
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              maxTagCount="responsive"
-              value={draft.categoryLevel1 ?? []}
+              level="level1"
+              categories={categoryOptions}
+              value={draft.categoryLevel1}
               onChange={(value) => setDraft((current) => ({ ...current, categoryLevel1: value, categoryLevel2: [], categoryLevel3: [] }))}
               placeholder="全部一级类目"
-              options={categoryOptions.level1.map((value) => ({ label: value, value }))}
             />
           </div>
           <div className="filter-field">
             <label htmlFor="search-category-level2">二级类目</label>
-            <Select
+            <CategoryPeriodSelect
               id="search-category-level2"
-              mode="multiple"
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              maxTagCount="responsive"
+              level="level2"
+              categories={categoryOptions}
               disabled={!draft.categoryLevel1?.length}
-              value={draft.categoryLevel2 ?? []}
+              value={draft.categoryLevel2}
               onChange={(value) => setDraft((current) => ({ ...current, categoryLevel2: value, categoryLevel3: [] }))}
               placeholder={draft.categoryLevel1?.length ? "全部二级类目" : "请先选择一级类目"}
-              options={categoryOptions.level2.map((value) => ({ label: value, value }))}
             />
           </div>
           <div className="filter-field">
             <label htmlFor="search-category-level3">三级类目</label>
-            <Select
+            <CategoryPeriodSelect
               id="search-category-level3"
-              mode="multiple"
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              maxTagCount="responsive"
+              level="level3"
+              categories={categoryOptions}
               disabled={!draft.categoryLevel1?.length || !draft.categoryLevel2?.length}
-              value={draft.categoryLevel3 ?? []}
+              value={draft.categoryLevel3}
               onChange={(value) => setDraft((current) => ({ ...current, categoryLevel3: value }))}
               placeholder={draft.categoryLevel2?.length ? "全部三级类目" : "请先选择二级类目"}
-              options={categoryOptions.level3.map((value) => ({ label: value, value }))}
             />
           </div>
           <div className="filter-field">

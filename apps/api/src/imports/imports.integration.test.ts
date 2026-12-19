@@ -648,7 +648,7 @@ integration("PostgreSQL：32768个商品导入完成，榜单统计、周期连�
       productUrl: null, shopName: null, shopType: null, imageUrl: null, trend: null,
       productKeyword: null, exportTime: null, sourceName: null, sourceRowNumber: index + 2,
     }));
-    await writeFile(storagePath, JSON.stringify({ version: 1, rows }));
+    await writeFile(storagePath, JSON.stringify({ version: 2, rows }));
     const batch = await prisma!.importBatch.create({ data: {
       status: "QUEUED", totalFiles: 1, totalRows: productCount,
       files: { create: { originalName: "large.xlsx", sha256: "a".repeat(64), fileSize: 0n, storagePath, rowCount: productCount } },

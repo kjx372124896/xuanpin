@@ -58,6 +58,45 @@ test("交易增速文件解析后保存商品关键词，加购人数保持为�
   assert.equal(result.rows[0].categoryLevel3, "调料架/刀架");
 });
 
+test("商品榜单校验维度和连续7天日期范围，逐行保留合规周数据", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "selection-weekly-board-"));
+  try {
+    for (const boardField of ["加购人数", "商品关键词"]) {
+      const filePath = join(directory, `${boardField}.xlsx`);
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet("合并数据");
+      sheet.addRow(["维度", "日期范围", "类目名称", "商品名称", "商品ID", "访客数", "支付买家数", boardField]);
+      const periods = [
+        ["周", "2026-12-28 至 2027-01-03"],
+        ["日", "2026-12-28 至 2026-12-28"],
+        ["月", "2026-12-01 至 2026-12-31"],
+        ["自定义", "2026-12-28 至 2027-01-03"],
+        ["", "2026-12-28 至 2027-01-03"],
+        ["周", "2026-12-28 至 2027-01-02"],
+        ["周", "2026-12-28 至 2027-01-10"],
+      ];
+      periods.forEach(([dimension, dates], index) => {
+        sheet.addRow([dimension, dates, "厨房用品", "测试商品", String(100 + index), "100", "10", "8"]);
+      });
+      await workbook.xlsx.writeFile(filePath);
+      const result = await parseImportWorkbook(filePath);
+      assert.equal(result.rowCount, periods.length);
+      assert.deepEqual(result.rows.map((row) => row.productId), ["100"]);
+      assert.deepEqual(result.errors.map((error) => error.row), [3, 4, 5, 6, 7, 8]);
+      for (const error of result.errors.slice(0, 4)) assert.match(error.message, /仅允许周维度/);
+      for (const error of result.errors.slice(4)) assert.match(error.message, /连续 7 天/);
+
+      sheet.spliceColumns(1, 1);
+      await workbook.xlsx.writeFile(filePath);
+      const dimensionless = await parseImportWorkbook(filePath);
+      assert.deepEqual(dimensionless.rows.map((row) => row.productId), ["100", "103", "104"]);
+      assert.ok(dimensionless.errors.every((error) => /连续 7 天/.test(error.message)));
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("解析精确值与常见区间", () => {
   assert.deepEqual(parseMetric("0").min, 0);
   assert.equal(parseMetric("6").max, 6);

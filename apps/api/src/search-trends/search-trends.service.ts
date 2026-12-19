@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { parseSearchTrendMetricFilters, type SearchTrendMetricFilters } from "./search-trend-filters";
 import { PrismaService } from "../prisma/prisma.service";
 import { getPerformanceConfig } from "../common/performance-config";
+import { latestCompletedWeekStart, utcWeekStart } from "../common/completed-week";
 import { buildSearchTrendComparisonPeriods, calculateSearchTrendGrowthRate, shiftUtcMonthsClamped, type SearchTrendComparisonMode } from "./search-trends.helpers";
 
 type SearchTrendFilters = {
@@ -88,21 +89,32 @@ type SearchGroupQueryRow = Omit<SearchGroupRow, "searchTerm"> & {
   total: bigint;
 };
 
-type SearchTrendOptionsResult = {
-  categories: string[];
-  categoryLevels: Array<{ categoryLevel1: string; categoryLevel2: string; categoryLevel3: string }>;
-  searchTermTypes: string[];
-  boardTypes: string[];
-  latestDate: string | null;
-};
-
-type SearchTrendOptionRow = {
-  categoryName: string;
+type SearchCategoryPath = {
   categoryLevel1: string;
   categoryLevel2: string;
   categoryLevel3: string;
+};
+
+type SearchCategoryScope = SearchCategoryPath & {
   searchTermType: string;
   boardType: string;
+};
+
+type SearchTrendOptionRow = SearchCategoryScope & { categoryName: string; latestDate: Date | null };
+type SearchCategoryPeriod = SearchCategoryScope & {
+  weekStart: string;
+  weekEnd: string;
+  latestDate: string;
+};
+
+type SearchTrendOptionsResult = {
+  categories: string[];
+  categoryLevels: SearchCategoryPath[];
+  categoryPeriods: SearchCategoryPeriod[];
+  searchTermTypes: string[];
+  boardTypes: string[];
+  latestDate: string | null;
+  latestWeekStart: string;
 };
 
 function parseDate(value: string | undefined, label: string): Date | null {
@@ -241,13 +253,14 @@ export class SearchTrendsService {
 
     const request = (async (): Promise<SearchTrendOptionsResult> => {
       const [rows, latest] = await Promise.all([
-        // Prisma 6 findMany({ distinct }) deduplicates after reading history rows.
-        // Keep deduplication in PostgreSQL so only option combinations cross the connection.
+        // Aggregate in PostgreSQL so only option combinations cross the connection.
         this.prisma.$queryRaw<SearchTrendOptionRow[]>(Prisma.sql`
-          SELECT DISTINCT "类目" AS "categoryName", "一级类目" AS "categoryLevel1",
+          SELECT "类目" AS "categoryName", "一级类目" AS "categoryLevel1",
                  "二级类目" AS "categoryLevel2", "三级类目" AS "categoryLevel3",
-                 "搜索词类型" AS "searchTermType", "搜索榜单类型" AS "boardType"
+                 "搜索词类型" AS "searchTermType", "搜索榜单类型" AS "boardType",
+                 MAX("统计日期") FILTER (WHERE "统计维度" = '日') AS "latestDate"
           FROM "搜索词日历史表"
+          GROUP BY "类目", "一级类目", "二级类目", "三级类目", "搜索词类型", "搜索榜单类型"
           ORDER BY "categoryLevel1", "categoryLevel2", "categoryLevel3", "categoryName", "searchTermType", "boardType"
         `),
         this.prisma.searchTermHistory.aggregate({ _max: { searchDate: true } }),
@@ -257,9 +270,17 @@ export class SearchTrendsService {
         categoryLevels: [...new Map(rows.map(({ categoryLevel1, categoryLevel2, categoryLevel3 }) => [
           JSON.stringify([categoryLevel1, categoryLevel2, categoryLevel3]), { categoryLevel1, categoryLevel2, categoryLevel3 },
         ])).values()],
+        categoryPeriods: rows.flatMap(({ categoryName, latestDate, ...scope }) => {
+          if (!latestDate) return [];
+          const start = utcWeekStart(latestDate);
+          const end = new Date(start);
+          end.setUTCDate(end.getUTCDate() + 6);
+          return [{ ...scope, weekStart: dateKey(start), weekEnd: dateKey(end), latestDate: dateKey(latestDate) }];
+        }),
         searchTermTypes: [...new Set(rows.map((item) => item.searchTermType))].sort(),
         boardTypes: [...new Set(rows.map((item) => item.boardType))].sort(),
         latestDate: latest._max.searchDate ? dateKey(latest._max.searchDate) : null,
+        latestWeekStart: dateKey(latestCompletedWeekStart()),
       };
       this.optionsCache = { expiresAt: Date.now() + this.optionsCacheTtlMs, value };
       return value;

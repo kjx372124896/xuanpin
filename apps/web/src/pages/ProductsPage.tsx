@@ -10,6 +10,7 @@ import { useAuth } from "../auth/AuthContext";
 import { useNavigate } from "react-router-dom";
 import { ProductFilterKeywordsModal } from "../components/ProductFilterKeywordsModal";
 import { ProductFavoriteAssignmentModal } from "../components/ProductFavoriteAssignmentModal";
+import { CategoryPeriodSelect, type CategoryPeriodOptions } from "../components/CategoryPeriodSelect";
 
 interface Filters {
   keyword?: string;
@@ -28,12 +29,6 @@ interface Filters {
   aiMetricsStatus?: "NOT_FETCHED" | "FETCHED";
   favoritesOnly?: boolean;
 }
-type CategoryLevel = "level1" | "level2" | "level3";
-type CategoryPeriod = { weekStart: string; weekEnd: string };
-type CategoryOptions = Record<CategoryLevel, string[]> & {
-  latestPeriods: Record<CategoryLevel, Record<string, CategoryPeriod>>;
-  latestWeekStart: string;
-};
 interface PeriodOptions { periods: string[] }
 interface TeamFavoriteProduct extends ProductListItem {
   favoriteCount: number;
@@ -44,55 +39,6 @@ interface ProductTableRow extends ProductListItem {
   favoriteUsers?: TeamFavoriteProduct["favoriteUsers"];
 }
 const ProductDetailModal = lazy(() => import("./ProductDetailPage").then((module) => ({ default: module.ProductDetailModal })));
-
-function ProductCategorySelect({ id, level, categories, value, onChange, disabled }: {
-  id: string;
-  level: CategoryLevel;
-  categories?: CategoryOptions;
-  value?: string[];
-  onChange: (value: string[]) => void;
-  disabled?: boolean;
-}) {
-  const options = (categories?.[level] ?? []).map((name) => ({
-    label: name,
-    value: name,
-    period: categories?.latestPeriods?.[level]?.[name],
-  }));
-
-  return (
-    <Select
-      id={id}
-      mode="multiple"
-      allowClear
-      showSearch={{ optionFilterProp: "label" }}
-      maxTagCount="responsive"
-      disabled={disabled}
-      value={value ?? []}
-      onChange={onChange}
-      placeholder="全部（可多选）"
-      options={options}
-      popupMatchSelectWidth={false}
-      popupAlign={{ overflow: { adjustX: true, adjustY: true, shiftX: true, shiftY: true } }}
-      classNames={{ popup: { root: "product-category-popup" } }}
-      optionRender={({ data: { label, period } }) => {
-        const isLatest = period?.weekStart === categories?.latestWeekStart;
-        return (
-          <div className="product-category-option">
-            <span>{label}</span>
-            {period && (
-              <span
-                className={isLatest ? "product-category-period is-latest" : "product-category-period"}
-                title={isLatest ? "最新周" : "历史周期"}
-              >
-                {period.weekStart} 至 {period.weekEnd}
-              </span>
-            )}
-          </div>
-        );
-      }}
-    />
-  );
-}
 
 function numberText(value: number | null | undefined) {
   return value === null || value === undefined ? "—" : value.toLocaleString("zh-CN", { maximumFractionDigits: 1 });
@@ -273,7 +219,7 @@ export function ProductsPage() {
   });
   const categoriesQuery = useQuery({
     queryKey: ["product-categories", boardType, draft.categoryLevel1, draft.categoryLevel2],
-    queryFn: async ({ signal }) => (await api.get<CategoryOptions>("/products/categories", {
+    queryFn: async ({ signal }) => (await api.get<CategoryPeriodOptions>("/products/categories", {
       signal,
       params: {
         boardType,
@@ -510,7 +456,7 @@ export function ProductsPage() {
           </div>
           <div className="filter-field">
             <label htmlFor="filter-category-level1">一级类目</label>
-            <ProductCategorySelect
+            <CategoryPeriodSelect
               id="filter-category-level1"
               level="level1"
               categories={categoriesQuery.data}
@@ -520,7 +466,7 @@ export function ProductsPage() {
           </div>
           <div className="filter-field">
             <label htmlFor="filter-category-level2">二级类目</label>
-            <ProductCategorySelect
+            <CategoryPeriodSelect
               id="filter-category-level2"
               level="level2"
               categories={categoriesQuery.data}
@@ -531,7 +477,7 @@ export function ProductsPage() {
           </div>
           <div className="filter-field filter-field-category-level3">
             <label htmlFor="filter-category-level3">三级类目</label>
-            <ProductCategorySelect
+            <CategoryPeriodSelect
               id="filter-category-level3"
               level="level3"
               categories={categoriesQuery.data}
