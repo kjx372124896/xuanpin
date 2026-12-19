@@ -28,7 +28,12 @@ interface Filters {
   aiMetricsStatus?: "NOT_FETCHED" | "FETCHED";
   favoritesOnly?: boolean;
 }
-interface CategoryOptions { level1: string[]; level2: string[]; level3: string[] }
+type CategoryLevel = "level1" | "level2" | "level3";
+type CategoryPeriod = { weekStart: string; weekEnd: string };
+type CategoryOptions = Record<CategoryLevel, string[]> & {
+  latestPeriods: Record<CategoryLevel, Record<string, CategoryPeriod>>;
+  latestWeekStart: string;
+};
 interface PeriodOptions { periods: string[] }
 interface TeamFavoriteProduct extends ProductListItem {
   favoriteCount: number;
@@ -39,6 +44,55 @@ interface ProductTableRow extends ProductListItem {
   favoriteUsers?: TeamFavoriteProduct["favoriteUsers"];
 }
 const ProductDetailModal = lazy(() => import("./ProductDetailPage").then((module) => ({ default: module.ProductDetailModal })));
+
+function ProductCategorySelect({ id, level, categories, value, onChange, disabled }: {
+  id: string;
+  level: CategoryLevel;
+  categories?: CategoryOptions;
+  value?: string[];
+  onChange: (value: string[]) => void;
+  disabled?: boolean;
+}) {
+  const options = (categories?.[level] ?? []).map((name) => ({
+    label: name,
+    value: name,
+    period: categories?.latestPeriods?.[level]?.[name],
+  }));
+
+  return (
+    <Select
+      id={id}
+      mode="multiple"
+      allowClear
+      showSearch={{ optionFilterProp: "label" }}
+      maxTagCount="responsive"
+      disabled={disabled}
+      value={value ?? []}
+      onChange={onChange}
+      placeholder="全部（可多选）"
+      options={options}
+      popupMatchSelectWidth={false}
+      popupAlign={{ overflow: { adjustX: true, adjustY: true, shiftX: true, shiftY: true } }}
+      classNames={{ popup: { root: "product-category-popup" } }}
+      optionRender={({ data: { label, period } }) => {
+        const isLatest = period?.weekStart === categories?.latestWeekStart;
+        return (
+          <div className="product-category-option">
+            <span>{label}</span>
+            {period && (
+              <span
+                className={isLatest ? "product-category-period is-latest" : "product-category-period"}
+                title={isLatest ? "最新周" : "历史周期"}
+              >
+                {period.weekStart} 至 {period.weekEnd}
+              </span>
+            )}
+          </div>
+        );
+      }}
+    />
+  );
+}
 
 function numberText(value: number | null | undefined) {
   return value === null || value === undefined ? "—" : value.toLocaleString("zh-CN", { maximumFractionDigits: 1 });
@@ -218,8 +272,9 @@ export function ProductsPage() {
     enabled: isAdmin && teamFavoritesMode,
   });
   const categoriesQuery = useQuery({
-    queryKey: ["categories", boardType, draft.categoryLevel1, draft.categoryLevel2],
-    queryFn: async () => (await api.get<CategoryOptions>("/products/categories", {
+    queryKey: ["product-categories", boardType, draft.categoryLevel1, draft.categoryLevel2],
+    queryFn: async ({ signal }) => (await api.get<CategoryOptions>("/products/categories", {
+      signal,
       params: {
         boardType,
         ...(draft.categoryLevel1?.length ? { level1: draft.categoryLevel1.join(",") } : {}),
@@ -455,15 +510,35 @@ export function ProductsPage() {
           </div>
           <div className="filter-field">
             <label htmlFor="filter-category-level1">一级类目</label>
-            <Select id="filter-category-level1" mode="multiple" allowClear showSearch optionFilterProp="label" maxTagCount="responsive" value={draft.categoryLevel1 ?? []} onChange={(value) => setDraft((prev) => ({ ...prev, categoryLevel1: value, categoryLevel2: [], categoryLevel3: [] }))} placeholder="全部（可多选）" options={(categoriesQuery.data?.level1 ?? []).map((value) => ({ label: value, value }))} />
+            <ProductCategorySelect
+              id="filter-category-level1"
+              level="level1"
+              categories={categoriesQuery.data}
+              value={draft.categoryLevel1}
+              onChange={(value) => setDraft((prev) => ({ ...prev, categoryLevel1: value, categoryLevel2: [], categoryLevel3: [] }))}
+            />
           </div>
           <div className="filter-field">
             <label htmlFor="filter-category-level2">二级类目</label>
-            <Select id="filter-category-level2" mode="multiple" allowClear showSearch optionFilterProp="label" maxTagCount="responsive" disabled={!draft.categoryLevel1?.length} value={draft.categoryLevel2 ?? []} onChange={(value) => setDraft((prev) => ({ ...prev, categoryLevel2: value, categoryLevel3: [] }))} placeholder="全部（可多选）" options={(categoriesQuery.data?.level2 ?? []).map((value) => ({ label: value, value }))} />
+            <ProductCategorySelect
+              id="filter-category-level2"
+              level="level2"
+              categories={categoriesQuery.data}
+              disabled={!draft.categoryLevel1?.length}
+              value={draft.categoryLevel2}
+              onChange={(value) => setDraft((prev) => ({ ...prev, categoryLevel2: value, categoryLevel3: [] }))}
+            />
           </div>
           <div className="filter-field filter-field-category-level3">
             <label htmlFor="filter-category-level3">三级类目</label>
-            <Select id="filter-category-level3" mode="multiple" allowClear showSearch optionFilterProp="label" maxTagCount="responsive" disabled={!draft.categoryLevel1?.length || !draft.categoryLevel2?.length} value={draft.categoryLevel3 ?? []} onChange={(value) => setDraft((prev) => ({ ...prev, categoryLevel3: value }))} placeholder="全部（可多选）" options={(categoriesQuery.data?.level3 ?? []).map((value) => ({ label: value, value }))} />
+            <ProductCategorySelect
+              id="filter-category-level3"
+              level="level3"
+              categories={categoriesQuery.data}
+              disabled={!draft.categoryLevel1?.length || !draft.categoryLevel2?.length}
+              value={draft.categoryLevel3}
+              onChange={(value) => setDraft((prev) => ({ ...prev, categoryLevel3: value }))}
+            />
           </div>
           <div className="filter-field filter-field-listing-date">
             <label htmlFor="filter-listing-date">上架日期</label>
@@ -529,7 +604,11 @@ export function ProductsPage() {
           <Space className="filter-actions filter-field-second-row">
             <Button type="primary" onClick={applyFilters}>查询</Button>
             <Button onClick={resetFilters}>重置</Button>
-            <Button icon={<ReloadOutlined />} onClick={() => void activeQuery.refetch()}>刷新数据</Button>
+            <Button icon={<ReloadOutlined />} onClick={() => {
+              void activeQuery.refetch();
+              void queryClient.invalidateQueries({ queryKey: ["product-categories", boardType] });
+              void periodsQuery.refetch();
+            }}>刷新数据</Button>
           </Space>
         </div>
       </Card>

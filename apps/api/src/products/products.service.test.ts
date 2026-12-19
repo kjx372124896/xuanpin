@@ -163,40 +163,45 @@ test("未设置关键词时屏蔽品列表为空，成员收藏使用当前管�
   assert.deepEqual(result.items, []);
 });
 
-test("类目选项按当前榜单类型查询，并按一级、二级类目逐级收窄三级选项", async () => {
-  const calls: Array<{ where: Record<string, unknown> }> = [];
-  const prisma = {
-    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
-    productHistory: {
-      groupBy: async (args: { where: Record<string, unknown> }) => {
-        calls.push(args);
-        return [
-          { categoryLevel1: "厨房用品", categoryLevel2: "厨房置物架", categoryLevel3: "调料架" },
-          { categoryLevel1: "厨房用品", categoryLevel2: "调料收纳", categoryLevel3: "调料盒" },
-          { categoryLevel1: "宠物用品", categoryLevel2: "宠物垫", categoryLevel3: "防水垫" },
-        ];
-      },
-    },
-  };
-
-  const service = new ProductsService(prisma as never);
+test("类目选项按当前榜单和上级类目返回最近一条有数据的周期", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-19T12:00:00Z") });
+  const previous = { weekStart: "2026-11-30", weekEnd: "2026-12-06" };
+  const latest = { weekStart: "2026-12-07", weekEnd: "2026-12-13" };
+  const rows = [
+    { categoryLevel1: "厨房用品", categoryLevel2: "厨房置物架", categoryLevel3: "调料架", period: previous },
+    { categoryLevel1: "厨房用品", categoryLevel2: "调料收纳", categoryLevel3: "调料盒", period: latest },
+    { categoryLevel1: "宠物用品", categoryLevel2: "厨房置物架", categoryLevel3: "调料架", period: latest },
+  ].map(({ period, ...row }) => ({ ...row, period: [new Date(period.weekStart), new Date(period.weekEnd)] }));
+  const queries: Array<{ values: unknown[] }> = [];
+  const service = new ProductsService({ $queryRaw: async (query: { values: unknown[] }) => {
+    queries.push(query);
+    return rows;
+  } } as never);
   const result = await service.categories(["厨房用品"], ["厨房置物架"], "TRANSACTION_GROWTH");
 
   assert.deepEqual(result.level1, ["厨房用品", "宠物用品"]);
   assert.deepEqual(result.level2, ["厨房置物架", "调料收纳"]);
   assert.deepEqual(result.level3, ["调料架"]);
-  assert.deepEqual(calls[0].where, { boardType: "TRANSACTION_GROWTH" });
+  assert.deepEqual(result.latestPeriods, {
+    level1: { 厨房用品: latest, 宠物用品: latest },
+    level2: { 厨房置物架: previous, 调料收纳: latest },
+    level3: { 调料架: previous },
+  });
+  assert.equal(result.latestWeekStart, latest.weekStart);
+  assert.deepEqual(queries[0].values, ["TRANSACTION_GROWTH"]);
+
+  const multipleParents = await service.categories(["厨房用品", "宠物用品"], ["厨房置物架"], "TRANSACTION_GROWTH");
+  assert.deepEqual(multipleParents.latestPeriods.level2.厨房置物架, latest);
+  assert.deepEqual(multipleParents.latestPeriods.level3.调料架, latest);
 });
 
 test("未选择一级类目时保留当前榜单的全部一级选项且不展示二级选项", async () => {
+  const period = [new Date("2026-11-23"), new Date("2026-11-29")];
   const prisma = {
-    user: { findUnique: async () => ({ productFilterKeywords: [] }) },
-    productHistory: {
-      groupBy: async () => [
-        { categoryLevel1: "厨房用品", categoryLevel2: "厨房置物架", categoryLevel3: "调料架" },
-        { categoryLevel1: "宠物用品", categoryLevel2: "宠物垫", categoryLevel3: "防水垫" },
-      ],
-    },
+    $queryRaw: async () => [
+      { categoryLevel1: "厨房用品", categoryLevel2: "厨房置物架", categoryLevel3: "调料架", period },
+      { categoryLevel1: "宠物用品", categoryLevel2: "宠物垫", categoryLevel3: "防水垫", period },
+    ],
   };
 
   const result = await new ProductsService(prisma as never).categories(undefined, undefined, "NEW_PRODUCT_TRAFFIC");
@@ -204,6 +209,8 @@ test("未选择一级类目时保留当前榜单的全部一级选项且不展�
   assert.deepEqual(result.level1, ["厨房用品", "宠物用品"]);
   assert.deepEqual(result.level2, []);
   assert.deepEqual(result.level3, []);
+  assert.deepEqual(result.latestPeriods.level2, {});
+  assert.deepEqual(result.latestPeriods.level3, {});
 });
 
 test("商品列表按当前榜单读取独立统计，且不向页面返回加购人数", async () => {

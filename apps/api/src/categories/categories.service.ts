@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { NO_SECOND_LEVEL_CATEGORY, NO_THIRD_LEVEL_CATEGORY } from "../imports/metric-parser";
+import { latestCompletedWeekStart } from "../common/completed-week";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
@@ -23,9 +24,7 @@ function dateKey(date: Date) {
 }
 
 export function lastTwelveCompletedWeeks(now = new Date()) {
-  const dayFromMonday = (now.getUTCDay() + 6) % 7;
-  const currentWeekStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - dayFromMonday);
-  const latestCompletedWeek = currentWeekStart - WEEK_MS;
+  const latestCompletedWeek = latestCompletedWeekStart(now).getTime();
   return Array.from({ length: 12 }, (_, index) => {
     const start = new Date(latestCompletedWeek - (11 - index) * WEEK_MS);
     return { weekStart: start, weekEnd: new Date(start.getTime() + 6 * DAY_MS), key: dateKey(start) };

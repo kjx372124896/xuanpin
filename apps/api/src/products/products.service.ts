@@ -6,8 +6,18 @@ import { parseAiMetricsMarkdown } from "./ai-metrics-parser";
 import { aiMetricsStatusWhere, type AiMetricsStatus } from "./ai-metrics-status";
 import { calculateListingDate } from "./listing-date";
 import { getPerformanceConfig } from "../common/performance-config";
+import { latestCompletedWeekStart } from "../common/completed-week";
 
 type ProductBoardType = "NEW_PRODUCT_TRAFFIC" | "TRANSACTION_GROWTH";
+type CategoryPeriod = { weekStart: string; weekEnd: string };
+
+function keepLatestCategoryPeriod(periods: Map<string, CategoryPeriod>, category: string, period: CategoryPeriod) {
+  const previous = periods.get(category);
+  if (!previous || period.weekStart > previous.weekStart
+    || (period.weekStart === previous.weekStart && period.weekEnd > previous.weekEnd)) {
+    periods.set(category, period);
+  }
+}
 
 type ProductListQuery = {
   page?: number;
@@ -1210,21 +1220,47 @@ export class ProductsService {
     level2?: string[],
     boardType: "NEW_PRODUCT_TRAFFIC" | "TRANSACTION_GROWTH" = "NEW_PRODUCT_TRAFFIC",
   ) {
-    const selectedLevel1 = [...new Set(level1 ?? [])].filter(Boolean);
-    const selectedLevel2 = [...new Set(level2 ?? [])].filter(Boolean);
-    const rows = await this.prisma.productHistory.groupBy({
-      by: ["categoryLevel1", "categoryLevel2", "categoryLevel3"],
-      where: { boardType },
-      orderBy: [{ categoryLevel1: "asc" }, { categoryLevel2: "asc" }, { categoryLevel3: "asc" }],
-    });
+    const selectedLevel1 = new Set((level1 ?? []).filter(Boolean));
+    const selectedLevel2 = new Set((level2 ?? []).filter(Boolean));
+    // 日期数组按起始日期、结束日期依次比较，保证取到的是同一条记录的周期。
+    const rows = await this.prisma.$queryRaw<Array<{
+      categoryLevel1: string;
+      categoryLevel2: string;
+      categoryLevel3: string;
+      period: [Date, Date];
+    }>>(Prisma.sql`
+      SELECT "一级类目" AS "categoryLevel1", "二级类目" AS "categoryLevel2", "三级类目" AS "categoryLevel3",
+             MAX(ARRAY["周开始日期", "周结束日期"]) AS "period"
+      FROM "商品上榜历史表"
+      WHERE "榜单类型" = CAST(${boardType} AS "榜单类型")
+      GROUP BY "一级类目", "二级类目", "三级类目"
+      ORDER BY "一级类目", "二级类目", "三级类目"
+    `);
+    const level1Periods = new Map<string, CategoryPeriod>();
+    const level2Periods = new Map<string, CategoryPeriod>();
+    const level3Periods = new Map<string, CategoryPeriod>();
+
+    for (const row of rows) {
+      const [weekStart, weekEnd] = row.period;
+      const period = { weekStart: weekStart.toISOString().slice(0, 10), weekEnd: weekEnd.toISOString().slice(0, 10) };
+      keepLatestCategoryPeriod(level1Periods, row.categoryLevel1, period);
+      if (!selectedLevel1.has(row.categoryLevel1)) continue;
+      keepLatestCategoryPeriod(level2Periods, row.categoryLevel2, period);
+      if (selectedLevel2.has(row.categoryLevel2)) {
+        keepLatestCategoryPeriod(level3Periods, row.categoryLevel3, period);
+      }
+    }
+
     return {
-      level1: [...new Set(rows.map((row) => row.categoryLevel1))],
-      level2: selectedLevel1.length
-        ? [...new Set(rows.filter((row) => selectedLevel1.includes(row.categoryLevel1)).map((row) => row.categoryLevel2))]
-        : [],
-      level3: selectedLevel1.length && selectedLevel2.length
-        ? [...new Set(rows.filter((row) => selectedLevel1.includes(row.categoryLevel1) && selectedLevel2.includes(row.categoryLevel2)).map((row) => row.categoryLevel3))]
-        : [],
+      level1: [...level1Periods.keys()],
+      level2: [...level2Periods.keys()],
+      level3: [...level3Periods.keys()],
+      latestPeriods: {
+        level1: Object.fromEntries(level1Periods),
+        level2: Object.fromEntries(level2Periods),
+        level3: Object.fromEntries(level3Periods),
+      },
+      latestWeekStart: latestCompletedWeekStart().toISOString().slice(0, 10),
     };
   }
 

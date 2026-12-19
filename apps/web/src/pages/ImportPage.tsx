@@ -62,6 +62,8 @@ function ProductImportPanel() {
     if (batchQuery.data?.status === "COMPLETED" || batchQuery.data?.status === "FAILED") {
       void queryClient.invalidateQueries({ queryKey: ["imports"] });
       void queryClient.invalidateQueries({ queryKey: ["products"] });
+      void queryClient.invalidateQueries({ queryKey: ["product-categories"] });
+      void queryClient.invalidateQueries({ queryKey: ["product-periods"] });
       void queryClient.invalidateQueries({ queryKey: ["categoriesOverview"] });
     }
   }, [batchQuery.data?.status, queryClient]);
